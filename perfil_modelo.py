@@ -61,8 +61,54 @@ def baixar(lat, lon, alvo: datetime, modelo: str, timeout: float):
         return json.loads(r.read().decode("utf-8"))
 
 
-def perfil_de_resposta(js, elev_minima=None):
-    """Extrai a lista de níveis (z, p, T, UR, vel, dir) de uma resposta do Open-Meteo."""
+VARS_HORARIO = ["cloud_cover", "cloud_cover_high", "visibility", "relative_humidity_2m", "cape", "wind_speed_250hPa"]
+
+
+def baixar_horario(lat, lon, inicio: datetime, fim: datetime, modelo: str, timeout: float):
+    """Série horária usada na consolidação: nuvens, visibilidade, UR 2 m, CAPE, jato em 250 hPa e o perfil
+    vertical completo de cada hora (para o seeing físico hora a hora)."""
+    hourly = VARS_HORARIO + [f"{v}_{p}hPa" for p in NIVEIS for v in VARS]
+    hourly += ["temperature_2m", "wind_speed_10m", "wind_direction_10m", "surface_pressure"]
+    q = dict(latitude=f"{lat:.4f}", longitude=f"{lon:.4f}", hourly=",".join(dict.fromkeys(hourly)), models=modelo,
+             wind_speed_unit="ms", timezone="GMT", start_hour=inicio.strftime("%Y-%m-%dT%H:00"),
+             end_hour=fim.strftime("%Y-%m-%dT%H:00"))
+    url = API + "?" + urllib.parse.urlencode(q)
+    req = urllib.request.Request(url, headers={"User-Agent": "wykrota-nowcast (github.com/jjamancio/wykrota-nowcast)"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def horario_de_resposta(js, modelo):
+    """Converte a resposta em {hora ISO UTC: {cc, cc_alta, vis, ur2, cape, w250}}."""
+    h = js.get("hourly") or {}
+    tempos = h.get("time") or []
+    if not tempos:
+        raise ValueError("resposta sem dados horários")
+    mapa = {"cloud_cover": "cc", "cloud_cover_high": "cc_alta", "visibility": "vis",
+            "relative_humidity_2m": "ur2", "cape": "cape", "wind_speed_250hPa": "w250"}
+    horas = {}
+    for i, t in enumerate(tempos):
+        reg = {}
+        for k, curto in mapa.items():
+            arr = h.get(k) or []
+            reg[curto] = None if i >= len(arr) or arr[i] is None else float(arr[i])
+        if reg["cc"] is None and reg["w250"] is None:
+            continue
+        try:
+            niveis, _ = perfil_de_resposta(js, None, i)
+            reg["niveis"] = [[round(n["z"], 1), round(n["p"], 2), round(n["t"], 2), round(n["rh"], 1),
+                              round(n["ws"], 2), round(n["wd"])] for n in niveis]
+        except (ValueError, KeyError, TypeError):
+            reg["niveis"] = None  # sem perfil nesta hora: a consolidação usa o jato em 250 hPa
+        horas[t + ":00Z" if len(t) == 16 else t] = reg
+    if not horas:
+        raise ValueError("série horária vazia")
+    return dict(fonte="Open-Meteo", modelo=NOME_MODELO.get(modelo, modelo.upper()), id_modelo=modelo,
+                gerado_utc=datetime.now(timezone.utc).isoformat(timespec="minutes"), horas=horas)
+
+
+def perfil_de_resposta(js, elev_minima=None, i=0):
+    """Extrai a lista de níveis (z, p, T, UR, vel, dir) da hora de índice i de uma resposta do Open-Meteo."""
     h = js.get("hourly") or {}
     if not h.get("time"):
         raise ValueError("resposta sem dados horários")
@@ -71,7 +117,7 @@ def perfil_de_resposta(js, elev_minima=None):
 
     def v(chave):
         arr = h.get(chave)
-        return None if not arr or arr[0] is None else float(arr[0])
+        return None if not arr or i >= len(arr) or arr[i] is None else float(arr[i])
 
     niveis = []
     for p in NIVEIS:
@@ -136,7 +182,11 @@ def main():
     ap.add_argument("--lat", type=float, required=True)
     ap.add_argument("--lon", type=float, required=True)
     ap.add_argument("--alvo", required=True, help="horário UTC do perfil, ISO (ex.: 2026-11-28T00:00Z)")
-    ap.add_argument("--saida", type=Path, required=True)
+    ap.add_argument("--saida", type=Path, help="log do perfil vertical (formato auto_rx)")
+    ap.add_argument("--horario-json", type=Path,
+                    help="grava também a série horária da noite (nuvens, visibilidade, UR, CAPE, jato) neste JSON")
+    ap.add_argument("--inicio", help="início da série horária, ISO UTC (padrão: alvo − 6 h)")
+    ap.add_argument("--fim", help="fim da série horária, ISO UTC (padrão: alvo + 8 h)")
     ap.add_argument("--modelos", default=",".join(MODELOS_PADRAO), help="lista separada por vírgulas, em ordem")
     ap.add_argument("--elev-minima", type=float, help="descarta níveis abaixo desta altitude (m), ex.: o observatório")
     ap.add_argument("--timeout", type=float, default=20.0)
@@ -146,6 +196,45 @@ def main():
     alvo = datetime.fromisoformat(args.alvo.replace("Z", "+00:00"))
     alvo = alvo if alvo.tzinfo else alvo.replace(tzinfo=timezone.utc)
     alvo = (alvo + timedelta(minutes=30)).replace(minute=0, second=0, microsecond=0)
+    if not args.saida and not args.horario_json:
+        ap.error("informe --saida e/ou --horario-json")
+
+    def _iso(txt, padrao):
+        if not txt:
+            return padrao
+        d = datetime.fromisoformat(txt.replace("Z", "+00:00"))
+        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+    if args.horario_json:
+        inicio, fim = _iso(args.inicio, alvo - timedelta(hours=6)), _iso(args.fim, alvo + timedelta(hours=8))
+        erros_h, ok = [], False
+        for modelo in [m.strip() for m in args.modelos.split(",") if m.strip()]:
+            try:
+                js = (json.loads(args.resposta.read_text()) if args.resposta
+                      else baixar_horario(args.lat, args.lon, inicio, fim, modelo, args.timeout))
+                if js.get("error"):
+                    raise ValueError(js.get("reason", "erro da API"))
+                serie = horario_de_resposta(js, modelo)
+                args.horario_json.parent.mkdir(parents=True, exist_ok=True)
+                args.horario_json.write_text(json.dumps(serie, ensure_ascii=False, indent=1))
+                print(f"Série horária {serie['modelo']}: {len(serie['horas'])} h → {args.horario_json}")
+                ok = True
+                break
+            except urllib.error.HTTPError as e:
+                erros_h.append(f"{modelo}: HTTP {e.code}")
+            except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError) as e:
+                print(f"Sem acesso ao Open-Meteo: {e}", file=sys.stderr)
+                return 2
+            except Exception as e:  # noqa: BLE001
+                erros_h.append(f"{modelo}: {e}")
+            if args.resposta:
+                break
+        if not ok:
+            print("Série horária indisponível: " + "; ".join(erros_h), file=sys.stderr)
+            if not args.saida:
+                return 2
+        if not args.saida:
+            return 0
 
     erros = []
     for modelo in [m.strip() for m in args.modelos.split(",") if m.strip()]:

@@ -81,6 +81,7 @@ bt_opaca_fria_k = 253.0
 delta_nuvem_k = 8.0
 excesso_btd_cirrus_k = 1.5
 delta_cirrus_bt_k = 2.0
+btd_13_9_cirrus_k = 14.0
 btd_nevoeiro_k = -2.0
 refl_nuvem_dia = 0.35
 tref_min_k = 275.0
@@ -103,3 +104,47 @@ dif_dir_vento_max = 45.0
 [goes.nota]
 peso_agora = 0.5
 penal_cirrus = 2.25
+
+# Pesos dinâmicos entre radiossonda, Open-Meteo e GOES-19 (ver consolidar.py).
+[consolidacao]
+janela = "crepusculo"
+fator_modelo_arcsec = 1.0
+dt_recente_h = 3.0
+dt_intermediaria_h = 6.0
+janela_goes_min = 35
+vies_tau_h = 3.0
+noite_inicio_local = 20
+noite_fim_local = 6
+api_jato_ms = [[15.0, 9], [25.0, 8], [35.0, 6], [45.0, 5], [55.0, 4], [999.0, 3]]
+api_cape_jkg = [[500.0, 1], [1500.0, 2], [2500.0, 3]]
+api_vis_m = [[10000.0, 1], [5000.0, 2]]
+api_ur2m = [[95.0, 1]]
+goes_topo_frio_fator = 8.0
+goes_dsi_cape = [[1000.0, 2], [2000.0, 3]]
+goes_acht_k = 220.0
+penal_cirrus = 2.25
+
+[consolidacao.seeing_recente]
+sonda = 0.45
+api = 0.35
+goes = 0.2
+
+[consolidacao.seeing_intermediaria]
+sonda = 0.25
+api = 0.55
+goes = 0.2
+
+[consolidacao.seeing_antiga]
+sonda = 0.0
+api = 0.8
+goes = 0.2
+
+[consolidacao.transp_agora]
+goes = 0.55
+sonda = 0.3
+api = 0.15
+
+[consolidacao.transp_agora_sem_sonda]
+goes = 0.7
+sonda = 0.0
+api = 0.3

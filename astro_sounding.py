@@ -39,6 +39,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+import consolidar as cons
+import sol
+
 # --------------------------------------------------------------------------
 # Constantes físicas
 # --------------------------------------------------------------------------
@@ -134,6 +137,8 @@ DEFAULTS = {
         "cobertura_min_l2": 0.3,   # fração mínima de pixels válidos em 50 km
         "lst_orvalho_c": 2.0,      # LST − Td abaixo disso → alerta de orvalho
     },
+    # Pesos dinâmicos entre radiossonda, Open-Meteo e GOES (ver consolidar.py)
+    "consolidacao": json.loads(json.dumps(cons.PADRAO)),
 }
 
 
@@ -707,6 +712,10 @@ OBSERVAR_TXT = {"Sim": "A noite está boa para observar", "Oportunista": "Só um
                 "Não": "Não compensa observar hoje"}
 
 
+# Cores dos alvos no PDF: Favorável verde, Restrito âmbar, Desfavorável vermelho
+COR_ALVO = {"Favorável": "#2e7d4f", "Restrito": "#b7790f", "Desfavorável": "#b3261e"}
+
+
 def verdict(T, S, moon_frac, cfg):
     """T e S na escala 1–10."""
     lim = cfg["lua"]["limite_ceu_profundo"]
@@ -714,23 +723,23 @@ def verdict(T, S, moon_frac, cfg):
     if T >= v["ceu_profundo_bom"] and moon_frac < lim:
         dso = ("Favorável", "Céu limpo e Lua fraca.")
     elif T >= v["ceu_profundo_bom"]:
-        dso = ("Marginal", f"Céu bom, mas a Lua está {moon_frac:.0%} iluminada: prefira banda estreita (narrowband).")
+        dso = ("Restrito", f"Céu bom, mas a Lua está {moon_frac:.0%} iluminada: prefira banda estreita (narrowband).")
     elif T >= v["ceu_profundo_regular"]:
-        dso = ("Marginal", "Nebulosidade parcial/umidade: integrações curtas e descarte de subs.")
+        dso = ("Restrito", "Nebulosidade parcial/umidade: integrações curtas e descarte de subs.")
     else:
         dso = ("Desfavorável", "Nuvens e umidade comprometem a transparência.")
     tmin = v["transparencia_min_planetaria"]
     if S >= v["planetaria_bom"] and T >= tmin:
         pla = ("Favorável", "Atmosfera estável; aproveite alta ampliação.")
     elif S >= v["planetaria_regular"] and T >= tmin:
-        pla = ("Marginal", "Seeing médio; ampliações moderadas e lucky imaging.")
+        pla = ("Restrito", "Seeing médio; ampliações moderadas e lucky imaging.")
     elif S >= v["planetaria_visual"] and T >= tmin:
-        pla = ("Marginal", "Só visual/oportunista, em brechas.")
+        pla = ("Restrito", "Só visual/oportunista, em brechas.")
     else:
         pla = ("Desfavorável", "Turbulência e/ou nuvens.")
     if "Favorável" in (dso[0], pla[0]):
         mont = ("Sim", "há janela útil para ao menos uma modalidade.")
-    elif "Marginal" in (dso[0], pla[0]):
+    elif "Restrito" in (dso[0], pla[0]):
         mont = ("Oportunista", "confira o satélite antes de sair.")
     else:
         mont = ("Não", "nuvens, umidade ou turbulência desfavorecem tanto o céu profundo quanto a planetária.")
@@ -838,9 +847,16 @@ def find_font():
     return None
 
 
+CLASSES_SEEING = [(1.0, "Excelente"), (1.5, "Bom"), (2.0, "Médio"), (3.0, "Ruim"), (99, "Muito ruim")]
+
+
+def classe_seeing(arcsec):
+    return next(nome for lim, nome in CLASSES_SEEING if arcsec < lim) if arcsec < 99 else "Muito ruim"
+
+
 def seeing_curto(sv):
     if sv.get("arcsec"):
-        return f"Seeing: {sv['arcsec']:.2f}\" (Nota {sv['nota']}/10)"
+        return f"Seeing: {sv['arcsec']:.2f}\" — {classe_seeing(sv['arcsec'])} (Nota {sv['nota']}/10)"
     return f"Seeing {sv['nota']}/10"
 
 
@@ -946,6 +962,25 @@ def build_pdf(out_pdf, png, ctx):
              color), Spacer(1, 5), P("Ressalvas", h2)]
     for n in c["notes"]:
         s.append(B(n))
+    hor = c.get("horario") or []
+    if hor:
+        s.append(P("Evolução hora a hora (consolidada)", h2))
+        rows = [["Hora (local)", "Seeing", "Nota seeing", "Transparência", "Fonte", "Pesos seeing S/A/G",
+                 "Pesos transp. G/S/A"]]
+        for i, h in enumerate(hor):
+            hl = fmt_local(datetime.fromisoformat(h["utc"]), c["cfg"])
+            ps, pt = h["pesos_seeing"], h["pesos_transp"]
+            marca = (lambda x: f"<b>{x}</b>") if i == c.get("ref_i") else (lambda x: x)
+            rows.append([marca(hl[:5]),
+                         marca("—" if h["seeing_arcsec"] is None else f"{h['seeing_arcsec']:.2f}\""),
+                         marca("—" if h["seeing_nota"] is None else f"{h['seeing_nota']}/10"),
+                         marca("—" if h["transp_nota"] is None else f"{h['transp_nota']}/10"),
+                         h["fonte"],
+                         f"{ps['sonda']:.0%} / {ps['api']:.0%} / {ps['goes']:.0%}",
+                         f"{pt['goes']:.0%} / {pt['sonda']:.0%} / {pt['api']:.0%}"])
+        s.append(table(rows, [2.1 * cm, 1.7 * cm, 2 * cm, 2.4 * cm, 2.4 * cm, 3.1 * cm, 3.1 * cm]))
+        s.append(P("S = radiossonda, A = Open-Meteo, G = GOES-19. Em negrito, a hora usada nas notas principais.",
+                   small))
     s.append(KeepTogether([Image(png, width=14.5 * cm, height=14.5 * cm * 8.6 / 8.2),
                            P("Skew-T gerado a partir do log (média em camadas de "
                              f"{c['cfg']['processamento']['bin_m']:.0f} m).", small)]))
@@ -1096,8 +1131,12 @@ def build_pdf(out_pdf, png, ctx):
     s.append(Spacer(1, 5))
     v = rep["veredito"]
     s.append(table([["Modalidade", "Recomendação"],
-                    ["Céu profundo (longa exposição)", f"<b>{v['ceu_profundo'][0]}</b>: {v['ceu_profundo'][1]}"],
-                    ["Planetária/lunar (alta ampliação)", f"<b>{v['planetaria'][0]}</b>: {v['planetaria'][1]}"],
+                    ["Céu profundo (longa exposição)",
+                     f"<b><font color='{COR_ALVO.get(v['ceu_profundo'][0], '#000000')}'>{v['ceu_profundo'][0]}</font></b>: "
+                     f"{v['ceu_profundo'][1]}"],
+                    ["Planetária/lunar (alta ampliação)",
+                     f"<b><font color='{COR_ALVO.get(v['planetaria'][0], '#000000')}'>{v['planetaria'][0]}</font></b>: "
+                     f"{v['planetaria'][1]}"],
                     ["Veredito", f"<b>{OBSERVAR_TXT[v['montar'][0]]}</b> — {v['montar'][1]}"]],
                    [5.5 * cm, 11.5 * cm]))
     s.append(Spacer(1, 4))
@@ -1177,6 +1216,9 @@ def main():
     ap.add_argument("--sat-json", type=Path, help="JSON do goes_nowcast.py")
     ap.add_argument("--sat-ignora-idade", action="store_true",
                     help="não reduzir o peso do satélite pela idade da imagem (para reprocessar noites passadas)")
+    ap.add_argument("--api-json", type=Path,
+                    help="série horária do Open-Meteo (perfil_modelo.py --horario-json) para a consolidação")
+    ap.add_argument("--agora", help="horário de referência UTC (ISO) no lugar do relógio, para reprocessar noites")
     ap.add_argument("--wind-unit", choices=["km/h", "m/s", "kt"], help="unidade de vento nas saídas")
     ap.add_argument("--pdf", type=Path)
     ap.add_argument("--json", type=Path)
@@ -1278,6 +1320,10 @@ def main():
         notes.append(f"O perfil começa acima do observatório ({float(prof['z'].min()):.0f} m): o seeing calculado "
                      "não inclui a camada entre o observatório e o início dos dados.")
     rep = score_all(prof, layers, shear, parcels, pw, sfc, moon[0], cfg, sfc_elev, obs, seeing_fis=seeing_fis)
+    agora = (datetime.now(timezone.utc) if not args.agora
+             else datetime.fromisoformat(args.agora.replace("Z", "+00:00")))
+    if agora.tzinfo is None:
+        agora = agora.replace(tzinfo=timezone.utc)
 
     # Combinação com o satélite
     sat = None
@@ -1339,6 +1385,88 @@ def main():
                      f"{idade_sat:.1f} h de idade → peso {w:.0%} na "
                      f"transparência (sondagem {T_snd}/10, satélite {T_sat}/10, final {T_fin}/10).")
 
+    # Consolidação horária: radiossonda + Open-Meteo + GOES com pesos pela idade da sonda
+    horario, ref_i, api = [], -1, None
+    if args.api_json and args.api_json.exists():
+        try:
+            api_js = json.loads(args.api_json.read_text())
+            api = {datetime.fromisoformat(k.replace("Z", "+00:00")): v for k, v in api_js["horas"].items()}
+            meta["api_modelo"] = api_js.get("modelo")
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"Série horária do Open-Meteo ilegível ({e}); consolidação sem a API.")
+    if api or sat:
+        cc = cfg["consolidacao"]
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo(cfg["validade"]["fuso"])
+        sonda_in = None
+        if not meta.get("modelo"):
+            pen_v = step_penalty(obs["vento_ms"], cfg["seeing"]["vento_local_ms"]) if obs else 0
+            sonda_in = dict(lancamento=launch, seeing_nota=rep["seeing"]["nota_base"],
+                            seeing_arcsec=None if not seeing_fis else seeing_fis["arcsec"],
+                            transp_nota=rep["transparencia"].get("sondagem", rep["transparencia"]["nota"]),
+                            vento_local_pen=pen_v)
+        goes_in = None
+        if sat:
+            l2 = sat.get("l2") or {}
+            dsi = (l2.get("DSI") or {}).get("r50") or {}
+            acht = (l2.get("ACHT") or {}).get("r25") or {}
+            quadros = []
+            for q in sat.get("quadros") or []:
+                r25, r50 = q.get("r25") or {}, q.get("r50") or {}
+                if "claro" not in r25:
+                    continue
+                quadros.append(dict(tempo=datetime.fromisoformat(q["tempo"]), claro25=r25["claro"],
+                                    cirrus25=r25.get("cirrus fino", 0.0), frio50=r50.get("opaca fria")))
+            if quadros:
+                goes_in = dict(quadros=quadros, tempo_atual=quadros[-1]["tempo"],
+                               transp_atual=rep["transparencia"].get("satelite") or cons.nota_goes_transp_quadro(
+                                   quadros[-1]["claro25"], quadros[-1]["cirrus25"], cc),
+                               dsi_cape=dsi.get("mediana") if dsi.get("validos", 0) >= cfg["satelite"]["cobertura_min_l2"]
+                               else None,
+                               acht_p10=acht.get("p10"))
+        horas = cons.janela_noite(target, tz, cc, args.lat, args.lon)
+        if args.lat is not None and args.lon is not None:
+            nt = sol.noite(sol.dia_da_noite(target, tz), tz, args.lat, args.lon)
+            if nt["fim_crepusculo"] and nt["inicio_crepusculo"]:
+                meta["noite_astronomica"] = dict(por_do_sol=nt["por_do_sol"].isoformat(),
+                                                 inicio=nt["fim_crepusculo"].isoformat(),
+                                                 fim=nt["inicio_crepusculo"].isoformat())
+                notes.append(f"Noite astronômica (Sol abaixo de −18°): {fmt_local(nt['fim_crepusculo'], cfg)} a "
+                             f"{fmt_local(nt['inicio_crepusculo'], cfg)}; a grade horária cobre esse intervalo.")
+        horario = cons.consolidar(horas, agora, sonda_in, goes_in, api, cc, seeing_cfg=cfg["seeing"],
+                                  z_obs=args.obs_elev, p_topo=cfg["processamento"]["p_topo_hpa"])
+        n_fis = sum(1 for h in horario if h.get("seeing_api_metodo") == "físico (perfil)")
+        if api:
+            notes.append(f"Seeing do Open-Meteo: cálculo físico (Cn²) sobre o perfil do modelo em {n_fis} de "
+                         f"{len(horario)} horas" + ("" if n_fis == len(horario) else
+                                                   "; nas demais, estimativa pelo vento em 250 hPa") + ". "
+                         "A resolução vertical do modelo suaviza camadas finas e tende a dar seeing otimista.")
+        ref_i = cons.hora_referencia(horario, agora, target)
+        ref = horario[ref_i] if ref_i >= 0 else None
+        if ref and ref["seeing_nota"] is not None:
+            arc = ref["seeing_arcsec"]
+            # r0 coerente com o arcsec consolidado: ε = 0,98 λ / r0
+            lam = cfg["seeing"]["lambda_nm"] * 1e-9
+            r0 = 0.98 * lam / (arc / 206265.0) * 100 if arc else None
+            rep["seeing"].update(nota_perfil=rep["seeing"]["nota"], nota=ref["seeing_nota"], arcsec=arc, r0_cm=r0,
+                                 pesos=ref["pesos_seeing"], componentes=ref["componentes_seeing"])
+        if ref and ref["transp_nota"] is not None:
+            rep["transparencia"].setdefault("sondagem", rep["transparencia"]["nota"])
+            rep["transparencia"].update(nota=ref["transp_nota"], pesos=ref["pesos_transp"],
+                                        componentes=ref["componentes_transp"],
+                                        peso_sat=ref["pesos_transp"].get("goes", 0.0))
+            if ref["componentes_transp"].get("goes") is not None:
+                rep["transparencia"]["satelite"] = ref["componentes_transp"]["goes"]
+        if ref:
+            rep["veredito"] = verdict(rep["transparencia"]["nota"], rep["seeing"]["nota"], moon[0], cfg)
+            dt_txt = "sem radiossonda" if sonda_in is None else f"radiossonda com Δt {ref['dt_sonda_h']:+.1f} h"
+            ps, pt = ref["pesos_seeing"], ref["pesos_transp"]
+            notes.append(f"Consolidação às {fmt_local(datetime.fromisoformat(ref['utc']), cfg)} ({dt_txt}): "
+                         f"seeing = sonda {ps['sonda']:.0%} / Open-Meteo {ps['api']:.0%} / GOES {ps['goes']:.0%}; "
+                         f"transparência = GOES {pt['goes']:.0%} / sonda {pt['sonda']:.0%} / Open-Meteo {pt['api']:.0%}.")
+        if api is None:
+            notes.append("Sem série do Open-Meteo (sem internet?): horas futuras usam só a radiossonda, se recente.")
+
     levels = []
     for pl in (925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100):
         if not (p.min() <= pl <= p.max()):
@@ -1368,7 +1496,7 @@ def main():
                f"Skew-T — {meta['type']} {meta['serial']} — {launch:%Y-%m-%d %H:%MZ}", out_png)
     ctx = dict(site=args.site, target=target, meta=meta, notes=notes, rep=rep, parcels=parcels, pw=pw, k=kidx,
                frz=frz, trop=trop, levels=levels, layers=layers, shear=shear, lapse=lapse, moon=moon, cfg=cfg,
-               sat=sat, obs=obs, validade=validade)
+               sat=sat, obs=obs, validade=validade, horario=horario, ref_i=ref_i)
     build_pdf(out_pdf, str(out_png), ctx)
 
     summary = dict(
@@ -1376,8 +1504,20 @@ def main():
         fonte_perfil=meta["fonte"],
         escala_notas=10,
         transparencia=rep["transparencia"]["nota"], seeing=rep["seeing"]["nota"],
-        seeing_arcsec=None if not seeing_fis else round(seeing_fis["arcsec"], 2),
-        r0_cm=None if not seeing_fis else round(seeing_fis["r0_cm"], 1),
+        seeing_arcsec=None if not rep["seeing"].get("arcsec") else round(rep["seeing"]["arcsec"], 2),
+        seeing_classe=None if not rep["seeing"].get("arcsec") else classe_seeing(rep["seeing"]["arcsec"]),
+        r0_cm=None if not rep["seeing"].get("r0_cm") else round(rep["seeing"]["r0_cm"], 1),
+        seeing_pesos=rep["seeing"].get("pesos"),
+        horario=horario, hora_ref=None if ref_i < 0 else horario[ref_i]["utc"],
+        api_modelo=meta.get("api_modelo"),
+        noite_astronomica=meta.get("noite_astronomica"),
+        fontes=[x for x in (meta["fonte"], "GOES-19" if sat else None,
+                            f"Open-Meteo ({meta['api_modelo']})" if meta.get("api_modelo") else None) if x],
+        goes_resumo=None if not sat else dict(
+            ultimo_quadro=sat["ultimo_quadro"], atraso_h=sat.get("atraso_h"),
+            claro_25km=(sat["quadros"][-1].get("r25") or {}).get("claro"),
+            cirrus_25km=(sat["quadros"][-1].get("r25") or {}).get("cirrus fino"),
+            classe_local=(sat["quadros"][-1].get("local") or {}).get("classe")),
         seeing_fisico=None if not seeing_fis else dict(
             lambda_nm=seeing_fis["lambda_nm"], L0_m=seeing_fis["L0_m"], cn2_integral=seeing_fis["J"],
             de_m=round(seeing_fis["z_ini"]), ate_m=round(seeing_fis["z_fim"]),
@@ -1397,7 +1537,8 @@ def main():
 
     print(f"{args.site} — alvo {target:%d/%m %H:%MZ}")
     sv = rep["seeing"]
-    seeing_txt = (f"Seeing: {sv['arcsec']:.2f}\" (Nota {sv['nota']}/10), r0 {sv['r0_cm']:.1f} cm"
+    seeing_txt = (f"Seeing: {sv['arcsec']:.2f}\" — {classe_seeing(sv['arcsec'])} (Nota {sv['nota']}/10), "
+                  f"r0 {sv['r0_cm']:.1f} cm"
                   if sv.get("arcsec") else f"Seeing: Nota {sv['nota']}/10")
     print(f"  Transparência {rep['transparencia']['nota']}/10 | {seeing_txt} | "
           f"Chuva {rep['chuva']['nivel']} | Orvalho {rep['orvalho']['nivel']}")

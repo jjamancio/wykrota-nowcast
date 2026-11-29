@@ -44,3 +44,9 @@ GIT_REMOTE="git@github.com:SEU_USUARIO/wykrota-nowcast.git"
 DIAS_PAGINA=7
 # Endereço público da página (aparece no rodapé)
 URL_REPO="https://github.com/SEU_USUARIO/wykrota-nowcast"
+
+# Série horária do Open-Meteo (nuvens, visibilidade, UR, CAPE, jato) para a consolidação: 1 = usar
+USAR_API=1
+
+# previsao.sh --cron: começa a rodar este tanto de minutos antes do pôr do sol
+CRON_ANTES_MIN=30

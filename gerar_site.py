@@ -73,6 +73,21 @@ def nota10(d, chave):
     return int(max(1, min(10, round(v))))
 
 
+# Classificação do seeing (FWHM em arcsec) → (rótulo, tom 1–5 da escala de cores)
+CLASSES_SEEING = [(1.0, "Excelente", 5), (1.5, "Bom", 4), (2.0, "Médio", 3), (3.0, "Ruim", 2), (99, "Muito ruim", 1)]
+
+
+def classe_seeing(arcsec):
+    for lim, nome, tom in CLASSES_SEEING:
+        if arcsec < lim:
+            return nome, tom
+    return "Muito ruim", 1
+
+
+def fmt_arcsec(x):
+    return f"{x:.2f}".replace(".", ",") + "″"
+
+
 def cor10(n):
     """Cor da escala (5 tons) para uma nota de 1 a 10."""
     return nivel_cor(math.ceil(n / 2))
@@ -82,10 +97,27 @@ def nivel_cor(n):
     return f"n{max(1, min(5, int(n)))}"
 
 
+# Rótulo da transparência (1–10)
+def rotulo_transp(n):
+    return ("Péssima" if n <= 2 else "Ruim" if n <= 4 else "Regular" if n <= 6 else "Boa" if n <= 8 else "Excelente")
+
+
+def anel(n, miolo, rotulo_aria):
+    """Anel de progresso (conic-gradient). --score de 0 a 100 a partir da nota 1–10."""
+    return (f'<div class="anel a{math.ceil(n / 2)}" style="--score:{n * 10}" role="img" aria-label="{rotulo_aria}">'
+            f'<div class="anel-miolo">{miolo}</div></div>')
+
+
+TAG_FONTE = {"Sonda": "Sonda", "GOES": "GOES", "API": "API"}
+
+
 # Níveis 1–5 para itens que não são nota
 NIVEL_RISCO_CHUVA = {"baixo": 5, "moderado": 3, "alto": 1}
 NIVEL_RISCO_ORVALHO = {"baixo": 5, "moderado": 3, "alto": 2, "muito alto": 1}
-NIVEL_ALVO = {"Favorável": 5, "Marginal": 3, "Desfavorável": 1}
+NIVEL_ALVO = {"Favorável": 5, "Restrito": 3, "Desfavorável": 1}
+# Alvos: Favorável verde, Restrito âmbar, Desfavorável vermelho ("Marginal" = relatórios antigos)
+COR_ALVO = {"Favorável": "ok", "Restrito": "restrito", "Desfavorável": "desf"}
+NOME_ALVO = {"Marginal": "Restrito"}
 
 
 def idade_lua(dt: datetime):
@@ -175,8 +207,14 @@ def montar_html(itens, site, tz, url_repo, dias, tz_nome="horário de Brasília 
         frase, classe = VEREDITO[chave]
         det = d.get("transparencia_detalhe") or {}
         perfil = e(d.get("fonte_perfil") or "radiossonda")
-        fonte = (f'{perfil} e satélite <span class="nb">GOES-19</span>' if "peso_sat" in det
-                 else f"{perfil} (sem satélite)")
+        if d.get("fontes"):
+            fl = [e(x).replace("GOES-19", '<span class="nb">GOES-19</span>') for x in d["fontes"]]
+            fonte = fl[0] if len(fl) == 1 else ", ".join(fl[:-1]) + " e " + fl[-1]
+            if not d.get("goes_resumo"):
+                fonte += " (sem satélite)"
+        else:
+            fonte = (f'{perfil} e satélite <span class="nb">GOES-19</span>' if "peso_sat" in det
+                     else f"{perfil} (sem satélite)")
         val = d.get("validade") or {}
 
         def hl(k):
@@ -196,7 +234,8 @@ def montar_html(itens, site, tz, url_repo, dias, tz_nome="horário de Brasília 
         cdp, pla = str(d.get("ceu_profundo", "—")), str(d.get("planetaria", "—"))
 
         def chip(nome, status):
-            return (f'<li><span class="led {nivel_cor(NIVEL_ALVO.get(status, 3))}" aria-hidden="true"></span>'
+            status = NOME_ALVO.get(status, status)
+            return (f'<li><span class="led {COR_ALVO.get(status, "restrito")}" aria-hidden="true"></span>'
                     f'<span class="chip-nome">{nome}</span><span class="chip-val">{e(status)}</span></li>')
 
         partes.append(f"""
@@ -238,21 +277,104 @@ def montar_html(itens, site, tz, url_repo, dias, tz_nome="horário de Brasília 
         T, S = nota10(d, "transparencia"), nota10(d, "seeing")
         chuva, orvalho = str(d.get("chuva", "—")), str(d.get("orvalho", "—"))
         arc, r0 = d.get("seeing_arcsec"), d.get("r0_cm")
-        seeing_extra = (f'<p class="fisico mono">{arc:.2f}″ <span>r₀ {r0:.1f} cm</span></p>' if arc else "")
+
         ate = lambda x: f'válido até <span class="mono">{x:%H:%M}</span>' if x else ""  # noqa: E731
+
+        # Transparência: anel com a nota + estado das nuvens no satélite
+        gr = d.get("goes_resumo") or {}
+        pt = det.get("pesos") or {}
+        if gr.get("claro_25km") is not None:
+            tq = datetime.fromisoformat(gr["ultimo_quadro"]).astimezone(tz)
+            nuv = (f'Céu limpo em <span class="mono">{round(100 * gr["claro_25km"])}%</span> num raio de 25 km'
+                   + (f', cirrus <span class="mono">{round(100 * gr["cirrus_25km"])}%</span>'
+                      if gr.get("cirrus_25km") else "")
+                   + f'<span class="sub">GOES-19, imagem das <span class="mono">{tq:%H:%M}</span></span>')
+        else:
+            nuv = 'Sem imagem de satélite<span class="sub">nota pela sonda e pelo modelo</span>'
+        pesos_t = ("Peso: " + " · ".join(f'<span class="nb">{rot} <span class="mono">{round(100 * pt[k])}%</span></span>'
+                              for k, rot in (("goes", "GOES"), ("sonda", "sonda"), ("api", "API")) if pt.get(k))) if pt else ""
+        transp_card = (
+            f'<div class="card card-anel" style="grid-area:t"><p class="rot">Transparência</p><div class="anel-linha">'
+            + anel(T, f'<span class="anel-num mono">{T}<span class="de">/10</span></span>'
+                      f'<span class="anel-rot">{rotulo_transp(T)}</span>',
+                   f"Transparência {T} de 10, {rotulo_transp(T).lower()}")
+            + f'<ul class="anel-meta"><li>{nuv}</li>'
+            + (f'<li class="pesos">{pesos_t}</li>' if pesos_t else "")
+            + (f'<li>{ate(vn)}</li>' if vn else "") + '</ul></div></div>')
+
+        # Seeing: anel com arcsec + nota, r0 e validade
+        if arc:
+            cls_nome, cls_tom = classe_seeing(arc)
+            miolo = (f'<span class="anel-num mono">{fmt_arcsec(arc)}</span>'
+                     f'<span class="anel-rot mono">{S}/10</span>')
+            aria = f"Seeing {fmt_arcsec(arc)}, {cls_nome.lower()}, nota {S} de 10"
+            meta_s = (f'<li><span class="led {nivel_cor(cls_tom)}" aria-hidden="true"></span>{cls_nome}</li>'
+                      + (f'<li><span>r<sub>0</sub> <span class="mono">{f"{r0:.1f}".replace(".", ",")} cm</span></span>'
+                         '<span class="sub">largura útil da abertura; acima disso a turbulência limita</span></li>'
+                         if r0 else ""))
+        else:
+            miolo = f'<span class="anel-num mono">{S}<span class="de">/10</span></span>'
+            aria = f"Seeing nota {S} de 10"
+            meta_s = ""
+        ps = (d.get("seeing_pesos") or {})
+        pesos_s = ("Peso: " + " · ".join(f'<span class="nb">{rot} <span class="mono">{round(100 * ps[k])}%</span></span>'
+                              for k, rot in (("sonda", "sonda"), ("api", "API"), ("goes", "GOES")) if ps.get(k))) if ps else ""
+        seeing_card = (
+            f'<div class="card card-anel" style="grid-area:s"><p class="rot">Seeing</p><div class="anel-linha">'
+            + anel(S, miolo, aria)
+            + f'<ul class="anel-meta">{meta_s}'
+            + (f'<li class="pesos">{pesos_s}</li>' if pesos_s else "")
+            + (f'<li>{ate(vs)}</li>' if vs else "") + '</ul></div></div>')
+
         atm = "".join([
-            card("Transparência", nota(T), ate(vn)),
-            card("Seeing", nota(S) + seeing_extra, ate(vs)),
-            card("Chuva", risco(chuva, NIVEL_RISCO_CHUVA.get(chuva, 3)), ate(vn)),
+            transp_card,
+            seeing_card,
+            card("Chuva", risco(chuva, NIVEL_RISCO_CHUVA.get(chuva, 3)), ate(vn), "area-c"),
             card("Orvalho", risco(orvalho, NIVEL_RISCO_ORVALHO.get(orvalho, 3)),
-                 f'até o amanhecer (<span class="mono">{vo:%H:%M}</span>)' if vo else ""),
+                 f'até o amanhecer (<span class="mono">{vo:%H:%M}</span>)' if vo else "", "area-o"),
         ])
+
+        # Grade hora a hora (20:00 → 06:00)
+        grade = ""
+        hor = d.get("horario") or []
+        if hor:
+            ref = d.get("hora_ref")
+            rotulo_ref = "alvo"
+            if ref and abs((datetime.fromisoformat(ref) - ult["t"]).total_seconds()) <= 45 * 60:
+                rotulo_ref = "agora"
+            cols = []
+            for h in hor:
+                hu = datetime.fromisoformat(h["utc"])
+                hl_ = hu.astimezone(tz)
+                sa, sn, tn = h.get("seeing_arcsec"), h.get("seeing_nota"), h.get("transp_nota")
+                p_s = (f'<span class="pilula {cor10(sn)}" title="Seeing nota {sn} de 10">{fmt_arcsec(sa)}</span>'
+                       if sa and sn else '<span class="pilula vazio">—</span>')
+                p_t = (f'<span class="pilula {cor10(tn)}" title="Transparência {tn} de 10">{tn}/10</span>'
+                       if tn else '<span class="pilula vazio">—</span>')
+                atual = h["utc"] == ref
+                cols.append(
+                    f'<li class="hora{" atual" if atual else ""}" data-utc="{e(h["utc"])}">'
+                    f'<span class="h mono">{hl_:%H:%M}</span>'
+                    f'<span class="marca">{rotulo_ref if atual else "&nbsp;"}</span>{p_s}{p_t}'
+                    f'<span class="tag">{e(h.get("fonte") or "—").replace("+", "+<wbr>")}</span></li>')
+            grade = f"""
+<section class="grupo" aria-labelledby="g-horas">
+  <h3 id="g-horas">Hora a hora</h3>
+  <div class="horas-caixa">
+    <div class="horas-rotulos" aria-hidden="true"><span>&nbsp;</span><span>&nbsp;</span><span>Seeing</span>
+      <span>Transp.</span><span>Fonte</span></div>
+    <ol class="horas" tabindex="0" aria-label="Seeing e transparência hora a hora; role para o lado">{"".join(cols)}</ol>
+  </div>
+  <p class="nota-horas">Horas já passadas e a atual usam o satélite quando há imagem; as seguintes vêm do modelo
+  Open-Meteo, corrigido pela diferença entre satélite e modelo agora. A sonda pesa mais logo após o lançamento.</p>
+</section>"""
         lua = float(d.get("lua_iluminada", 0))
         crescente = idade_lua(datetime.fromisoformat(d["alvo"])) < 29.530588853 / 2
         fase = ("nova" if lua < 0.03 else "cheia" if lua > 0.97 else ("crescente" if crescente else "minguante"))
 
         def alvo_val(status):
-            return (f'<div class="valor-linha"><p class="valor"><span class="led {nivel_cor(NIVEL_ALVO.get(status, 3))}" '
+            status = NOME_ALVO.get(status, status)
+            return (f'<div class="valor-linha"><p class="valor"><span class="led {COR_ALVO.get(status, "restrito")}" '
                     f'aria-hidden="true"></span>{e(status)}</p></div>')
 
         alvos = "".join([
@@ -264,8 +386,8 @@ def montar_html(itens, site, tz, url_repo, dias, tz_nome="horário de Brasília 
         partes.append(f"""
 <section class="grupo" aria-labelledby="g-atm">
   <h3 id="g-atm">Condições atmosféricas</h3>
-  <div class="cards c4">{atm}</div>
-</section>
+  <div class="cards atm">{atm}</div>
+</section>{grade}
 <section class="grupo" aria-labelledby="g-alvos">
   <h3 id="g-alvos">Alvos e céu</h3>
   <div class="cards c3">{alvos}</div>
@@ -295,6 +417,9 @@ def montar_html(itens, site, tz, url_repo, dias, tz_nome="horário de Brasília 
         <li><strong class="mono">B / M / A / MA:</strong> risco baixo, moderado, alto ou muito alto</li>
         <li><strong class="mono">Op.</strong> <strong>(em Observar):</strong> oportunista (apenas um setup leve, se abrir)</li>
       </ul>
+      <p><strong>Seeing</strong> é o tamanho estimado da imagem de uma estrela (FWHM), em segundos de arco:
+      abaixo de 1″ excelente; 1 a 1,5″ bom; 1,5 a 2″ médio; 2 a 3″ ruim; acima de 3″ muito ruim.
+      É a turbulência do observatório para cima; a cúpula e o telescópio podem piorar o valor real.</p>
       <p>Todos os horários da página estão no {e(tz_nome)}.</p>
       <p>Cada coluna é um horário em que a previsão foi atualizada; a coluna destacada é a do horário-alvo.
       Toque em qualquer bloco para abrir o relatório completo daquele horário.</p>
@@ -335,7 +460,8 @@ def montar_html(itens, site, tz, url_repo, dias, tz_nome="horário de Brasília 
                     curto = str(n10)
                     txt = f"nota {n10} de 10"
                     if chave == "seeing" and r["d"].get("seeing_arcsec"):
-                        txt += f", {r['d']['seeing_arcsec']:.2f}″"
+                        a_ = r["d"]["seeing_arcsec"]
+                        txt += f", {fmt_arcsec(a_)} ({classe_seeing(a_)[0].lower()})"
                 hora = f'{r["t"].astimezone(tz):%H:%M}'
                 cels.append(f'<td class="{"alvo" if i == i_alvo else ""}"><a class="b mono {nivel_cor(n)}" '
                             f'href="relatorios/{e(r["pdf"].name)}" title="{e(nome)}: {e(txt)} ({hora}). '
@@ -481,10 +607,54 @@ h3 {{ font-size:clamp(.92rem, .3vw + .85rem, 1.02rem); font-weight:600; margin:c
 .medidor {{ display:inline-flex; gap:3px; }}
 .medidor span {{ width:9px; height:20px; border-radius:3px; }}
 .medidor.m10 {{ gap:2px; }} .medidor.m10 span {{ width:6px; height:20px; border-radius:2px; }}
-.fisico {{ margin:8px 0 0; font-weight:700; font-size:.95rem; }}
-.fisico span {{ margin-left:8px; font-weight:500; color:var(--sec); font-size:.8rem; }}
+.valor .grande {{ font-size:clamp(1.35rem, 1.2vw + 1.05rem, 1.75rem); line-height:1; }}
+.valor .classe {{ display:inline-flex; align-items:center; gap:7px; margin-left:4px; font-size:1rem; }}
 .led {{ width:9px; height:9px; border-radius:50%; flex:none; }}
+.led.ok {{ background:var(--bom); }} .led.restrito {{ background:var(--meio); }} .led.desf {{ background:var(--ruim); }}
 .lua {{ flex:none; }} .lua-sombra {{ fill:var(--vazio); stroke:var(--borda-forte); stroke-width:1; }} .lua-luz {{ fill:var(--texto); }}
+
+/* Cartões com anel (transparência e seeing) */
+.cards.atm {{ grid-template-columns:repeat(2, minmax(0, 1fr)); grid-template-areas:"t t" "s s" "c o"; }}
+.area-c {{ grid-area:c; }} .area-o {{ grid-area:o; }}
+.anel-linha {{ display:flex; align-items:center; gap:16px; }}
+.anel {{ --tam:104px; --esp:9px; --cor-anel:var(--n3); flex:none; position:relative; width:var(--tam); height:var(--tam);
+  border-radius:50%; background:conic-gradient(var(--cor-anel) calc(var(--score) * 1%), var(--vazio) 0); }}
+.anel.a1 {{ --cor-anel:var(--n1); }} .anel.a2 {{ --cor-anel:var(--n2); }} .anel.a3 {{ --cor-anel:var(--n3); }}
+.anel.a4 {{ --cor-anel:var(--n4); }} .anel.a5 {{ --cor-anel:var(--n5); }}
+body.noturno .anel.a1, body.noturno .anel.a2 {{ --cor-anel:var(--n3); }}
+body.noturno .anel {{ box-shadow:inset 0 0 0 1px rgba(239,68,68,.22); }}
+.anel-miolo {{ position:absolute; inset:var(--esp); border-radius:50%; background:var(--card); display:flex;
+  flex-direction:column; align-items:center; justify-content:center; gap:3px; text-align:center; }}
+.anel-num {{ font-size:1.3rem; font-weight:700; line-height:1; }}
+.anel-num .de {{ font-size:.72rem; font-weight:500; color:var(--sec); }}
+.anel-rot {{ font-size:.74rem; color:var(--sec); font-weight:500; line-height:1.1; }}
+.anel-meta {{ list-style:none; margin:0; padding:0; display:grid; gap:7px; font-size:.82rem; min-width:0; }}
+.anel-meta li {{ display:block; line-height:1.35; }}
+.anel-meta li .led {{ display:inline-block; margin-right:7px; vertical-align:.05em; }}
+.anel-meta .sub {{ display:block; color:var(--sec); font-size:.74rem; }}
+.anel-meta .pesos {{ color:var(--sec); font-size:.74rem; }}
+.anel-meta li:last-child {{ color:var(--sec); }}
+
+/* Grade hora a hora */
+.horas-caixa {{ display:grid; grid-template-columns:auto minmax(0, 1fr); background:var(--card); border:1px solid var(--borda);
+  border-radius:var(--raio); padding:10px 0 10px; }}
+.horas-rotulos {{ display:grid; grid-template-rows:20px 14px 34px 34px 26px; row-gap:6px; padding:6px 10px 0 14px;
+  color:var(--sec); font-size:.72rem; align-items:center; border-right:1px solid var(--borda); }}
+.horas {{ list-style:none; margin:0; padding:0 10px 4px; display:grid; grid-auto-flow:column;
+  grid-auto-columns:minmax(68px, 1fr); gap:4px; overflow-x:auto; -webkit-overflow-scrolling:touch;
+  overscroll-behavior-x:contain; scrollbar-width:thin; }}
+.hora {{ min-width:0; display:grid; grid-template-rows:20px 14px 34px 34px 26px; row-gap:6px; justify-items:center; align-items:center;
+  padding:6px 4px 4px; border-radius:10px; border:1px solid transparent; }}
+.hora .h {{ font-size:.8rem; color:var(--sec); }}
+.hora .marca {{ font-size:.62rem; color:var(--texto); }}
+.hora.atual {{ background:var(--alvo-fundo); border-color:var(--alvo-borda); }}
+.hora.atual .h {{ color:var(--texto); font-weight:700; }}
+.pilula {{ display:flex; align-items:center; justify-content:center; width:100%; min-width:0; height:34px; border-radius:999px;
+  font-family:var(--mono); font-variant-numeric:tabular-nums; font-size:.76rem; font-weight:700; }}
+.pilula.n5 {{ color:var(--t5); }} .pilula.n4 {{ color:var(--t4); }} .pilula.n3 {{ color:var(--t3); }}
+.pilula.n2 {{ color:var(--t2); }} .pilula.n1 {{ color:var(--t1); }} .pilula.vazio {{ color:var(--sec); }}
+.hora .tag {{ font-size:.62rem; line-height:1.15; color:var(--sec); text-align:center; align-self:start; }}
+.nota-horas {{ margin:8px 2px 0; color:var(--sec); font-size:.76rem; max-width:72ch; }}
 
 /* Escala e legenda */
 .n5 {{ background:var(--n5); }} .n4 {{ background:var(--n4); }} .n3 {{ background:var(--n3); }}
@@ -560,6 +730,12 @@ footer a {{ color:var(--texto); word-break:break-word; }}
   .chips {{ margin-top:18px; }}
   .cards.c4 {{ grid-template-columns:repeat(4, minmax(0, 1fr)); }}
   .cards.c3 {{ grid-template-columns:repeat(3, minmax(0, 1fr)); }}
+  .cards.atm {{ grid-template-columns:minmax(0, 1.35fr) minmax(0, 1.35fr) minmax(0, 1fr); grid-template-areas:"t s c" "t s o"; }}
+  .card-anel {{ display:flex; flex-direction:column; }}
+  .card-anel .anel-linha {{ flex:1; }}
+  .anel {{ --tam:120px; --esp:10px; }}
+  .anel-num {{ font-size:1.5rem; }}
+  .horas {{ grid-auto-columns:minmax(72px, 1fr); }}
   .card {{ padding:16px 18px; }}
   /* colunas distribuídas por igual; rolagem só se a noite tiver horários demais para a largura */
   table.matriz {{ width:100%; }}
@@ -614,6 +790,22 @@ try {{ if (localStorage.getItem("modoVermelho") === "1") document.body.classList
     selo.classList.add("vencido"); selo.textContent = "vencido às " + selo.getAttribute("data-hora");
     if (banner) banner.hidden = false;
     if (dec) dec.classList.add("vencida");
+  }}
+
+  // Grade hora a hora: destaca a hora atual (se estiver dentro da noite) e rola até ela
+  var lista = document.querySelector(".horas");
+  if (lista) {{
+    var cols = lista.querySelectorAll(".hora"), agora = Date.now(), alvoCol = lista.querySelector(".hora.atual");
+    for (var i = 0; i < cols.length; i++) {{
+      var t = Date.parse(cols[i].getAttribute("data-utc"));
+      if (Math.abs(agora - t) <= 30 * 60 * 1000) {{
+        if (alvoCol) {{ alvoCol.classList.remove("atual"); alvoCol.querySelector(".marca").innerHTML = "&nbsp;"; }}
+        cols[i].classList.add("atual"); cols[i].querySelector(".marca").textContent = "agora"; alvoCol = cols[i];
+        break;
+      }}
+    }}
+    if (alvoCol) lista.scrollLeft = Math.max(0, alvoCol.offsetLeft - lista.offsetLeft - lista.clientWidth / 2
+                                                + alvoCol.clientWidth / 2);
   }}
 }})();
 </script>

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # previsao.sh — previsão completa (sondagem ou modelo + GOES-19) para um observatório.
-# Uso: ./previsao.sh [horario_alvo_ISO]     ex.: ./previsao.sh 2026-11-25T00:00Z
+# Uso: ./previsao.sh [--cron] [horario_alvo_ISO]     ex.: ./previsao.sh 2026-11-25T00:00Z
+#   --cron: só roda entre o pôr do sol (menos CRON_ANTES_MIN) e o início do crepúsculo matutino;
+#           fora disso sai em silêncio. Permite um cron fixo que acompanha o pôr do sol ao longo do ano.
 # Configuração da máquina em config.local.sh (veja config.local.sh.example).
 set -euo pipefail
 
@@ -15,6 +17,13 @@ fi
 source "$DIR/config.local.sh"
 PY="${PY:-python3}"
 LOG_QUIET_MIN="${LOG_QUIET_MIN:-15}"
+
+MODO_CRON=0
+if [[ "${1:-}" == "--cron" ]]; then MODO_CRON=1; shift; fi
+if [[ "$MODO_CRON" == "1" ]]; then
+    "$PY" "$DIR/sol.py" --lat "$LAT" --lon "$LON" --janela-cron --antes-min "${CRON_ANTES_MIN:-30}" 2>/dev/null \
+        || exit 0
+fi
 
 TARGET="${1:-}"
 # Sem alvo informado: 00Z da noite corrente (antes das 12Z = a 00Z de hoje; depois = a de amanhã)
@@ -62,6 +71,23 @@ if [[ "$USAR_MODELO" == "1" && "$IDADE_H" -ge "$SONDA_IDADE_MAX_H" ]]; then
 fi
 COMMON=(--site "$SITE" --lat "$LAT" --lon "$LON" --obs-elev "$ELEV" --config "$CONF" "${TGT[@]}")
 
+# Série horária do Open-Meteo para a noite inteira (20:00–06:00 locais), usada na consolidação
+# sonda + API + GOES. Sem internet o relatório segue só com sonda e satélite.
+API_ARGS=()
+if [[ "${USAR_API:-1}" == "1" ]]; then
+    AJSON="$OUT/modelo/${SITE}_${STAMP}_horario.json"
+    T0="$(date -u -d "$TARGET" +%s)"
+    INI="$(date -u -d "@$(( T0 - 2*3600 ))" +%Y-%m-%dT%H:00Z)"
+    FIM="$(date -u -d "@$(( T0 + 10*3600 ))" +%Y-%m-%dT%H:00Z)"
+    MOD_ARGS=(); [[ -n "${MODELOS:-}" ]] && MOD_ARGS=(--modelos "$MODELOS")
+    if "$PY" "$DIR/perfil_modelo.py" --lat "$LAT" --lon "$LON" --alvo "$TARGET" --inicio "$INI" --fim "$FIM" \
+           --horario-json "$AJSON" "${MOD_ARGS[@]}" > /dev/null; then
+        API_ARGS=(--api-json "$AJSON")
+    else
+        echo "Aviso: série horária do Open-Meteo indisponível; consolidação só com sonda e GOES." >&2
+    fi
+fi
+
 # 1) sondagem → JSON com ventos e condições no observatório
 "$PY" "$DIR/astro_sounding.py" "$LOG" "${COMMON[@]}" \
     --json "$BASE.sonda.json" --pdf "$BASE.sonda.pdf" --png "$BASE.skewt.png" > /dev/null
@@ -73,7 +99,7 @@ COMMON=(--site "$SITE" --lat "$LAT" --lon "$LON" --obs-elev "$ELEV" --config "$C
     --json "$BASE.goes.json" --png "$BASE.goes.png"
 
 # 3) relatório final combinado
-"$PY" "$DIR/astro_sounding.py" "$LOG" "${COMMON[@]}" --sat-json "$BASE.goes.json" \
+"$PY" "$DIR/astro_sounding.py" "$LOG" "${COMMON[@]}" --sat-json "$BASE.goes.json" "${API_ARGS[@]}" \
     --json "$BASE.json" --pdf "$BASE.pdf" --png "$BASE.skewt.png"
 
 rm -f "$BASE.sonda.pdf"

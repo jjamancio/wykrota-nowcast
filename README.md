@@ -62,12 +62,16 @@ Requer Python 3.11 ou mais recente. O `product.cbor` do SatDump e os cabeçalhos
 ./previsao.sh 2026-11-25T00:00Z     # alvo explícito
 ```
 
-Exemplo de cron, a cada 30 minutos entre 20h e 0h:
+Exemplo de cron, a cada 30 minutos. Com `--cron`, o script só trabalha entre o pôr do sol (menos
+`CRON_ANTES_MIN`, padrão 30 min) e o início do crepúsculo matutino, e sai em silêncio fora disso. O horário
+acompanha o pôr do sol ao longo do ano sem mexer no cron (em Wykrota, perto das 17h25 em junho e 18h20 no
+fim de novembro):
 
 ```cron
-*/30 20-23 * * * /caminho/wykrota-nowcast/previsao.sh >> $HOME/astro_previsoes/cron.log 2>&1
-0 0 * * *        /caminho/wykrota-nowcast/previsao.sh >> $HOME/astro_previsoes/cron.log 2>&1
+*/30 16-23,0-6 * * * /caminho/wykrota-nowcast/previsao.sh --cron >> $HOME/astro_previsoes/cron.log 2>&1
 ```
+
+Para ver os horários da noite: `python3 sol.py --lat -19.824167 --lon -43.690278`.
 
 Também dá para rodar cada parte separadamente:
 
@@ -96,6 +100,40 @@ Observações:
 - O perfil de modelo tem **resolução vertical menor** que a de uma sonda. Camadas finas de turbulência ficam suavizadas, e o seeing calculado tende a sair otimista. Num teste com a sonda real reamostrada nos níveis do GFS, o seeing foi de 1,48″ para 1,32″.
 - Dados de modelo: Open-Meteo.com (CC BY 4.0), API gratuita para uso não comercial.
 - Para desligar a reserva, use `USAR_MODELO=0`.
+
+## Consolidação das fontes (sonda + Open-Meteo + GOES-19)
+
+O `consolidar.py` combina as três fontes hora a hora, ao longo da noite, com pesos que
+dependem de Δt, a diferença entre o lançamento da radiossonda de Confins e a hora avaliada. A grade cobre a
+noite astronômica (Sol abaixo de −18°, calculada pelo `sol.py`); com `janela = "fixa"` na seção
+`[consolidacao]` volta a ser 20:00–06:00.
+
+O seeing do Open-Meteo é calculado hora a hora pelo mesmo método físico da sonda (Cn² de Tatarskii, r₀ e
+FWHM), aplicado ao perfil vertical do modelo de cada hora. Como o GFS tem níveis a cada 25 hPa, camadas finas
+de cisalhamento ficam suavizadas e o valor tende a sair otimista; ajuste `fator_modelo_arcsec` comparando com
+o FWHM registrado (`verificar.py`). Horas sem perfil usam a estimativa pelo vento em 250 hPa e CAPE.
+
+| Seeing | Sonda (cisalhamento + Ri) | Open-Meteo (perfil do modelo, Cn² + CAPE) | GOES (topos frios, CAPE do DSI) |
+|---|---|---|---|
+| Δt ≤ 3 h | 45% | 35% | 20% |
+| 3 h < Δt ≤ 6 h | 25% | 55% | 20% |
+| Δt > 6 h | — | 80% (100% nas horas futuras) | 20% (só com imagem) |
+
+Na tabela, "Open-Meteo" no seeing é o cálculo físico sobre o perfil do modelo (CAPE desconta pontos da nota).
+
+| Transparência | GOES (banda 13 + teste de cirrus com a banda 9) | Sonda (UR, PW) | Open-Meteo (nuvens, visibilidade, UR) |
+|---|---|---|---|
+| Hora com imagem, Δt ≤ 6 h | 55% | 30% | 15% |
+| Hora com imagem, Δt > 6 h | 70% | — | 30% |
+| Horas futuras | — | — | 100%, corrigido pelo viés GOES − modelo da hora atual |
+
+Quando uma fonte falta (sem internet, sem imagem, sonda vencida), o peso dela é dividido proporcionalmente
+entre as outras. O seeing em arcsec é a média ponderada das fontes que estimam arcsec (sonda e Open-Meteo); o
+GOES só mexe na nota. As notas principais do relatório e da página são as da hora atual (ou do horário-alvo,
+fora da noite). Os pesos ficam na seção `[consolidacao]` do `astro_config.toml`.
+
+A série horária vem de `perfil_modelo.py --horario-json`, chamado pelo `previsao.sh` (`USAR_API=1`). Para
+reprocessar uma noite passada: `astro_sounding.py ... --api-json serie.json --agora 2026-11-25T03:30Z`.
 
 ## Publicação na GitHub Page
 

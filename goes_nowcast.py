@@ -52,6 +52,7 @@ DEFAULTS = {
         "delta_nuvem_k": 8.0,          # BT13 < Tref - delta → nuvem
         "excesso_btd_cirrus_k": 1.5,   # (BT13-BT15) acima do céu claro local
         "delta_cirrus_bt_k": 2.0,      # cirrus exige BT13 < Tref - isto
+        "btd_13_9_cirrus_k": 14.0,     # banda 9 (vapor d'água 6,9 µm): BT13-BT9 abaixo disto = nuvem alta
         "btd_nevoeiro_k": -2.0,        # BT7 - BT13 <= isto (noite)
         "refl_nuvem_dia": 0.35,        # canal 2 (dia)
         "tref_min_k": 275.0,           # abaixo disso, o p90 local é nuvem
@@ -236,7 +237,7 @@ def list_products(root: Path):
 # --------------------------------------------------------------------------
 # Leitura de um produto
 # --------------------------------------------------------------------------
-NEEDED = ("13", "15", "7", "2")
+NEEDED = ("13", "15", "7", "2", "9")  # 7, 2 e 9 são opcionais
 
 
 class Frame:
@@ -309,6 +310,12 @@ def classify(fr: Frame, sun_el, tsfc_k, cfg):
 
     cls = np.zeros(bt13.shape, np.uint8)  # 0 claro
     cirrus = ((btd - btd_clear) >= c["excesso_btd_cirrus_k"]) & (bt13 < tref - c["delta_cirrus_bt_k"])
+    if "9" in fr.bt:
+        # Teste com a banda 9: com céu claro a superfície (BT13) é muito mais quente que a camada de vapor
+        # da alta troposfera (BT9). Nuvem alta fina aproxima as duas, mesmo quando o split window falha.
+        alta = (bt13 - fr.bt["9"] < c["btd_13_9_cirrus_k"]) & (bt13 < tref - c["delta_cirrus_bt_k"]) \
+            & (bt13 >= c["bt_opaca_fria_k"])
+        cirrus |= alta
     cls[cirrus] = 3
     if noite and "7" in fr.bt:
         fog = (fr.bt["7"] - bt13 <= c["btd_nevoeiro_k"]) & (bt13 >= tref - 15)
@@ -319,7 +326,7 @@ def classify(fr: Frame, sun_el, tsfc_k, cfg):
     cls[cloud] = 2
     cls[bt13 < c["bt_opaca_fria_k"]] = 1
     cls[fr.space] = 255
-    return cls, dict(tref_k=tref, tref_origem=origem, btd_claro_k=btd_clear, noite=noite)
+    return cls, dict(tref_k=tref, tref_origem=origem, btd_claro_k=btd_clear, noite=noite, banda9="9" in fr.bt)
 
 
 NAMES = {0: "claro", 1: "opaca fria", 2: "nuvem", 3: "cirrus fino", 4: "nevoeiro/estrato"}
