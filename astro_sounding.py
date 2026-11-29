@@ -124,6 +124,9 @@ DEFAULTS = {
         "seeing_h": 18.0,           # seeing (vento em altitude): a partir do lançamento
         "amanhecer_local": "06:00", # orvalho: tendência válida até o amanhecer
     },
+    "perfil": {
+        "idade_alerta_h": 8.0,      # radiossonda mais velha que isto (sem modelo) gera aviso no relatório
+    },
     "satelite": {
         "horizonte_h": 6.0,        # peso do satélite cai a zero após este intervalo até o alvo
         "dist_max_km": 20.0,       # aviso se o JSON do satélite for de outro ponto
@@ -340,9 +343,17 @@ def load_log(path: Path, args, cfg):
         asc = asc[asc["pressure"] > 0]
         desc = desc[desc["pressure"] > 0]
 
+    is_modelo = str(stype).upper().startswith("MODELO")
     # Sondagem incompleta: sem burst (ainda subindo no último frame) ou topo baixo
     last_rows = df.index[-1] - burst_i
-    if last_rows < 30 and df["vel_v"].iloc[-30:].median() > 1.0:
+    if is_modelo:
+        nome_mod = str(stype).split("-", 1)[-1]
+        notes.append(f"Perfil vertical do MODELO NUMÉRICO {nome_mod} (previsão via Open-Meteo, válida para "
+                     f"{df['timestamp'].iloc[0]:%d/%m %H:%MZ}), usado como reserva por falta de radiossonda recente. "
+                     "A resolução vertical é menor que a de uma sonda: camadas finas de turbulência e inversões "
+                     "ficam suavizadas, e o seeing calculado tende a sair otimista. "
+                     "Dados de modelo: Open-Meteo.com (CC BY 4.0).")
+    elif last_rows < 30 and df["vel_v"].iloc[-30:].median() > 1.0:
         notes.append(f"ATENÇÃO: sondagem INCOMPLETA — a sonda ainda subia no último registro "
                      f"({float(df['alt'].iloc[-1]):.0f} m). Níveis acima disso não foram medidos.")
     elif float(burst["alt"]) < 15000:
@@ -361,7 +372,7 @@ def load_log(path: Path, args, cfg):
             notes.append(f"A subida só tem dados válidos a partir de {asc_min:.0f} m "
                          f"({asc['pressure'].max():.0f} hPa). Os níveis abaixo foram preenchidos com a "
                          f"DESCIDA da sonda (~{t_low:%H:%MZ}, a alguns km do ponto de lançamento).")
-    if not used_desc:
+    if not used_desc and not is_modelo:
         notes.append(f"Perfil começa em {asc_min:.0f} m ({asc['pressure'].max():.0f} hPa); "
                      "não há dados abaixo disso.")
     raw = pd.concat(parts)
@@ -396,7 +407,9 @@ def load_log(path: Path, args, cfg):
     agg["thetav"] = agg["theta"] * (1 + r / EPS) / (1 + r)
     agg["r"] = r
 
-    meta = dict(serial=serial, type=stype, launch=asc["timestamp"].min(),
+    meta = dict(serial=serial, type=stype, modelo=is_modelo,
+                fonte=(f"modelo {str(stype).split('-', 1)[-1]} (Open-Meteo)" if is_modelo else "radiossonda"),
+                launch=asc["timestamp"].min(),
                 burst_alt=float(burst["alt"]), burst_time=burst["timestamp"],
                 burst_p=float(burst["pressure"]) if burst["pressure"] > 0 else float("nan"),
                 lat=float(asc["lat"].iloc[0]), lon=float(asc["lon"].iloc[0]),
@@ -636,8 +649,9 @@ def score_all(prof, layers, shear_df, parcels, pw, sfc, moon_frac, cfg, sfc_elev
                    f"(r0 = {seeing_fis['r0_cm']:.1f} cm) → nota base {base}/10")
         det.append("origem da turbulência: " + "; ".join(f"{n} {fr:.0%}" for n, fr in seeing_fis["contrib"]))
         top = seeing_fis["principais"][0]
+        ri_txt = "∞" if math.isinf(top["ri"]) else f"{top['ri']:.2f}"
         det.append(f"camada mais turbulenta: {top['p0']:.0f}–{top['p1']:.0f} hPa ({top['fracao']:.0%} do total, "
-                   f"Ri {'∞' if math.isinf(top['ri']) else f'{top['ri']:.2f}'})")
+                   f"Ri {ri_txt})")
     else:
         base = 5
         det.append("seeing físico indisponível (perfil insuficiente); nota base 5/10")
@@ -906,20 +920,24 @@ def build_pdf(out_pdf, png, ctx):
     T, S = rep["transparencia"]["nota"], rep["seeing"]["nota"]
     color = {"Sim": colors.HexColor("#2e7d4f"), "Oportunista": colors.HexColor("#c98a12"),
              "Não": colors.HexColor("#b03a2e")}[rep["veredito"]["montar"][0]]
+    mod = c["meta"].get("modelo")
+    perfil_txt = (f"perfil do {c['meta']['fonte']} válido para {c['meta']['launch']:%d/%m %H:%MZ}" if mod
+                  else f"radiossonda {c['meta']['serial']} ({c['meta']['launch']:%d/%m %H:%MZ})")
     if c.get("sat"):
-        titulo = "Previsão Astronômica — Sondagem + Satélite GOES-19"
-        fontes = (f"Fontes: radiossonda {c['meta']['serial']} ({c['meta']['launch']:%d/%m %H:%MZ}) e "
+        titulo = ("Previsão Astronômica — Modelo + Satélite GOES-19" if mod
+                  else "Previsão Astronômica — Sondagem + Satélite GOES-19")
+        fontes = (f"Fontes: {perfil_txt} e "
                   f"GOES-19 ({len(c['sat']['quadros'])} quadro(s), último "
                   f"{c['sat']['ultimo_quadro'][8:10]}/{c['sat']['ultimo_quadro'][5:7]} "
                   f"{c['sat']['ultimo_quadro'][11:16]}Z, peso {c['rep']['transparencia'].get('peso_sat', 0):.0%} "
                   "na transparência)")
     else:
-        titulo = "Previsão Astronômica — Análise de Sondagem"
-        fontes = (f"Fonte: apenas radiossonda {c['meta']['serial']} ({c['meta']['launch']:%d/%m %H:%MZ}); "
-                  "sem dados de satélite (use --sat-json)")
+        titulo = "Previsão Astronômica — Perfil de Modelo" if mod else "Previsão Astronômica — Análise de Sondagem"
+        fontes = f"Fonte: apenas {perfil_txt}; sem dados de satélite (use --sat-json)"
     s = [P(titulo, h1),
-         P(f"{c['site']} · Alvo: {c['target']:%d/%m/%Y %H:%MZ} · Sonda {c['meta']['type']} "
-           f"{c['meta']['serial']} (lançamento {c['meta']['launch']:%d/%m %H:%MZ})", sub),
+         P(f"{c['site']} · Alvo: {c['target']:%d/%m/%Y %H:%MZ} · "
+           + (f"Perfil {c['meta']['fonte']} (válido {c['meta']['launch']:%d/%m %H:%MZ})" if mod else
+              f"Sonda {c['meta']['type']} {c['meta']['serial']} (lançamento {c['meta']['launch']:%d/%m %H:%MZ})"), sub),
          P(fontes, small), Spacer(1, 4),
          box(f"<b>Transparência {T}/10 · {seeing_curto(rep['seeing'])} · Chuva: {rep['chuva']['nivel']} · "
              f"Orvalho: {rep['orvalho']['nivel']}</b><br/>"
@@ -1186,7 +1204,13 @@ def main():
     launch = meta["launch"].to_pydatetime()
     target = parse_target(args.target, launch)
     dh = (target - launch).total_seconds() / 3600
-    if abs(dh) > 3:
+    idade_perfil = (datetime.now(timezone.utc) - launch).total_seconds() / 3600
+    if (not meta.get("modelo") and idade_perfil > cfg["perfil"]["idade_alerta_h"]
+            and target > datetime.now(timezone.utc) - timedelta(hours=6)):
+        notes.insert(0, f"ATENÇÃO: sem radiossonda recente; usando a de {launch:%d/%m %H:%MZ} ({idade_perfil:.0f} h) "
+                        "e nenhum perfil de modelo estava disponível (sem internet?). Seeing, orvalho e instabilidade "
+                        "ficam pouco confiáveis; a transparência continua apoiada no satélite.")
+    if abs(dh) > 3 and not meta.get("modelo"):
         notes.insert(0, f"Sondagem lançada às {launch:%H:%MZ} de {launch:%d/%m}; horário-alvo {target:%d/%m %H:%MZ} "
                         f"({dh:+.0f} h). O perfil não captura a evolução diurna (aquecimento, convecção, "
                         "resfriamento noturno): trate as notas como tendência.")
@@ -1349,6 +1373,7 @@ def main():
 
     summary = dict(
         site=args.site, alvo=target.isoformat(), lancamento=launch.isoformat(), sonda=meta["serial"],
+        fonte_perfil=meta["fonte"],
         escala_notas=10,
         transparencia=rep["transparencia"]["nota"], seeing=rep["seeing"]["nota"],
         seeing_arcsec=None if not seeing_fis else round(seeing_fis["arcsec"], 2),

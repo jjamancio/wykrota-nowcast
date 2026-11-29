@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# previsao.sh — previsão completa (sondagem + GOES-19) para um observatório.
+# previsao.sh — previsão completa (sondagem ou modelo + GOES-19) para um observatório.
 # Uso: ./previsao.sh [horario_alvo_ISO]     ex.: ./previsao.sh 2026-11-25T00:00Z
 # Configuração da máquina em config.local.sh (veja config.local.sh.example).
 set -euo pipefail
@@ -17,6 +17,11 @@ PY="${PY:-python3}"
 LOG_QUIET_MIN="${LOG_QUIET_MIN:-15}"
 
 TARGET="${1:-}"
+# Sem alvo informado: 00Z da noite corrente (antes das 12Z = a 00Z de hoje; depois = a de amanhã)
+if [[ -z "$TARGET" ]]; then
+    if (( 10#$(date -u +%H) >= 12 )); then TARGET="$(date -u -d tomorrow +%Y-%m-%dT00:00Z)"
+    else TARGET="$(date -u +%Y-%m-%dT00:00Z)"; fi
+fi
 mkdir -p "$OUT"
 
 # Usa o log mais recente que NÃO foi modificado nos últimos $LOG_QUIET_MIN minutos
@@ -30,6 +35,31 @@ EMVOO="$(find "$SONDE_LOGS" -maxdepth 1 -name '*_sonde.log' -mmin -"$LOG_QUIET_M
 STAMP="$(date -u +%Y%m%dT%H%MZ)"
 BASE="$OUT/${SITE}_${STAMP}"
 TGT=(); [[ -n "$TARGET" ]] && TGT=(--target "$TARGET")
+
+# Reserva quando não há radiossonda recente (ex.: noite sem lançamento):
+#   com internet → perfil do modelo numérico (GFS/ECMWF via Open-Meteo) para o horário-alvo;
+#   sem internet → segue com a última sonda (normalmente a das 12Z), com aviso no relatório.
+SONDA_IDADE_MAX_H="${SONDA_IDADE_MAX_H:-8}"
+USAR_MODELO="${USAR_MODELO:-1}"
+LANC="$(sed -n '2p' "$LOG" | cut -d, -f1)"
+IDADE_H="$(( ( $(date -u +%s) - $(date -u -d "$LANC" +%s) ) / 3600 ))"
+if [[ "$USAR_MODELO" == "1" && "$IDADE_H" -ge "$SONDA_IDADE_MAX_H" ]]; then
+    # perfil do modelo no horário mais útil: o alvo, ou a hora atual se o alvo já passou
+    if (( $(date -u -d "$TARGET" +%s) < $(date -u +%s) - 1800 )); then
+        ALVO_MOD="$(date -u -d '+30 min' +%Y-%m-%dT%H:00Z)"
+    else
+        ALVO_MOD="$TARGET"
+    fi
+    MLOG="$OUT/modelo/${SITE}_${STAMP}_modelo.log"
+    MOD_ARGS=(); [[ -n "${MODELOS:-}" ]] && MOD_ARGS=(--modelos "$MODELOS")
+    if "$PY" "$DIR/perfil_modelo.py" --lat "$LAT" --lon "$LON" --alvo "$ALVO_MOD" --saida "$MLOG" "${MOD_ARGS[@]}"; then
+        echo "Radiossonda com ${IDADE_H} h ($(basename "$LOG")); usando o perfil do modelo para $ALVO_MOD." >&2
+        LOG="$MLOG"
+        TGT=(--target "$ALVO_MOD")
+    else
+        echo "Aviso: sem perfil de modelo (sem internet?); usando a radiossonda de ${IDADE_H} h: $(basename "$LOG")." >&2
+    fi
+fi
 COMMON=(--site "$SITE" --lat "$LAT" --lon "$LON" --obs-elev "$ELEV" --config "$CONF" "${TGT[@]}")
 
 # 1) sondagem → JSON com ventos e condições no observatório

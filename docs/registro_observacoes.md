@@ -6,6 +6,8 @@ Uma linha por observador por noite. Se várias pessoas observarem na mesma noite
 
 Pode editar o arquivo em qualquer planilha (LibreOffice, Excel, Google Sheets), desde que salve como **CSV separado por vírgulas, em UTF-8**, sem mudar a primeira linha.
 
+As notas do registro continuam **de 1 a 5**, que é mais fácil de avaliar no olho. O `verificar.py` as converte para a escala de 1 a 10 dos relatórios. Se houver **FWHM** medido, ele é comparado diretamente com o seeing estimado em segundos de arco.
+
 ## Colunas
 
 | Coluna | Obrigatória | Formato | O que anotar |

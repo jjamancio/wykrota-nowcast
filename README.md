@@ -28,6 +28,7 @@ A cada execução sai um relatório em PDF com as notas de **transparência** e 
 | Arquivo | Função |
 |---|---|
 | `astro_sounding.py` | Análise da sondagem: Skew-T, CAPE/CIN, camadas de nuvem, cisalhamento e número de Richardson, orvalho, notas e veredito. Combina com o satélite. |
+| `perfil_modelo.py` | Reserva sem radiossonda recente: baixa o perfil vertical do modelo GFS/ECMWF (Open-Meteo) e grava no formato do log do auto_rx. |
 | `goes_nowcast.py` | Nowcasting com o GOES-19: classificação de nuvens, raios de 25, 50 e 100 km, tendência, deslocamento e produtos L2. |
 | `lrit_info.py` | Mostra o cabeçalho dos `.lrit` (produto, horário, tabela de calibração). |
 | `previsao.sh` | Executa tudo em sequência. Ignora sondagens ainda em voo. |
@@ -79,6 +80,22 @@ python3 astro_sounding.py LOG --site Wykrota --lat -19.824167 --lon -43.690278 -
 
 - O vento sai em **km/h**. Para mudar, use `[unidades] vento` no `astro_config.toml` ou `--wind-unit m/s`.
 - Use só a pasta `Full Disk`: os setores Mesoscale do HRIT cobrem a América do Norte.
+
+## Sem radiossonda recente (reserva com modelo numérico)
+
+Nem toda noite tem lançamento em Confins. O `previsao.sh` confere a idade da última sonda completa:
+
+1. **Sonda com menos de `SONDA_IDADE_MAX_H` horas (padrão: 8):** usa a sonda, como sempre.
+2. **Sonda mais velha e com internet:** o `perfil_modelo.py` baixa do [Open-Meteo](https://open-meteo.com) o perfil previsto para o horário-alvo (temperatura, umidade, vento e altura em cada nível de pressão), descarta os níveis abaixo do terreno e grava um log no mesmo formato do auto_rx. O relatório é feito com esse perfil e passa a se chamar "Modelo + Satélite GOES-19".
+   - O **GFS** é tentado primeiro, por ter níveis a cada 25 hPa na baixa troposfera. O **ECMWF** aberto (0,25°) fica de reserva, com 13 níveis.
+   - A ordem dos modelos fica em `MODELOS`, no `config.local.sh`.
+3. **Sonda mais velha e sem internet:** segue com a última sonda (normalmente a das 12Z). O relatório abre com o aviso de que seeing, orvalho e instabilidade ficam pouco confiáveis.
+
+Observações:
+
+- O perfil de modelo tem **resolução vertical menor** que a de uma sonda. Camadas finas de turbulência ficam suavizadas, e o seeing calculado tende a sair otimista. Num teste com a sonda real reamostrada nos níveis do GFS, o seeing foi de 1,48″ para 1,32″.
+- Dados de modelo: Open-Meteo.com (CC BY 4.0), API gratuita para uso não comercial.
+- Para desligar a reserva, use `USAR_MODELO=0`.
 
 ## Publicação na GitHub Page
 

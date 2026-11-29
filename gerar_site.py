@@ -174,8 +174,9 @@ def montar_html(itens, site, tz, url_repo, dias, tz_nome="horário de Brasília 
         chave = d.get("montar") if d.get("montar") in VEREDITO else "Oportunista"
         frase, classe = VEREDITO[chave]
         det = d.get("transparencia_detalhe") or {}
-        fonte = ('radiossonda e satélite <span class="nb">GOES-19</span>' if "peso_sat" in det
-                 else "radiossonda (sem satélite)")
+        perfil = e(d.get("fonte_perfil") or "radiossonda")
+        fonte = (f'{perfil} e satélite <span class="nb">GOES-19</span>' if "peso_sat" in det
+                 else f"{perfil} (sem satélite)")
         val = d.get("validade") or {}
 
         def hl(k):

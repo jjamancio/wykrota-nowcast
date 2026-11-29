@@ -25,6 +25,13 @@ ELEV=1500
 REGISTRO="$(dirname "${BASH_SOURCE[0]}")/registro_observacoes.csv"
 VERIF_DIR="$OUT/verificacao"
 
+# Reserva sem radiossonda recente: acima desta idade (h) tenta o perfil do modelo (Open-Meteo,
+# precisa de internet); sem internet, segue com a última sonda. USAR_MODELO=0 desliga a reserva.
+SONDA_IDADE_MAX_H=8
+USAR_MODELO=1
+# Ordem dos modelos tentados (GFS primeiro: mais níveis na vertical)
+MODELOS="ncep_gfs_seamless,gfs_seamless,gfs025,ecmwf_ifs025,ecmwf_ifs"
+
 # Minutos sem modificação para considerar um log de sonda concluído
 LOG_QUIET_MIN=15
 
