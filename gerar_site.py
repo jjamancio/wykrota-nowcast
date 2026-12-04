@@ -223,12 +223,18 @@ def montar_html(itens, site, tz, url_repo, dias, tz_nome="horário de Brasília 
 
         vn, vs, vo = hl("nuvens"), hl("seeing"), hl("orvalho")
         selo = ""
-        if vn:
-            selo = (f'<span class="selo mono" data-ate="{e(val["nuvens"])}" data-hora="{vn:%H:%M}">'
-                    f'válido até {vn:%H:%M}</span>')
+        # Validade do relatório: até o início do crepúsculo astronômico matutino (fim da grade horária);
+        # sem esse horário no JSON (relatórios antigos), vale a validade das nuvens.
+        na = d.get("noite_astronomica") or {}
+        v_iso = na.get("fim") or val.get("nuvens")
+        if v_iso:
+            vr = datetime.fromisoformat(v_iso).astimezone(tz)
+            quando = " (início do crepúsculo matutino)" if na.get("fim") else ""
+            selo = (f'<span class="selo mono" data-ate="{e(v_iso)}" data-hora="{vr:%H:%M}">'
+                    f'válido até {vr:%H:%M}</span>')
             banner = (f'<div class="banner-expirado" role="alert" hidden>{ICONE_ALERTA}<p>Este relatório passou '
-                      f'da validade às <span class="mono">{vn:%H:%M}</span>. Aguarde a próxima atualização antes '
-                      'de decidir.</p></div>')
+                      f'da validade às <span class="mono">{vr:%H:%M}</span>{quando}. Aguarde a próxima '
+                      'atualização antes de decidir.</p></div>')
         lis = "".join(f"<li>{e(m)}</li>" for m in motivos(d))
         eq_nome, eq_txt = EQUIPAMENTO[chave]
         cdp, pla = str(d.get("ceu_profundo", "—")), str(d.get("planetaria", "—"))
