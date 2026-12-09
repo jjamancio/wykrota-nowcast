@@ -73,6 +73,13 @@ fim de novembro):
 
 Para ver os horários da noite: `python3 sol.py --lat -19.824167 --lon -43.690278`.
 
+Limpeza diária dos dados antigos do SatDump e dos intermediários (dias configuráveis no `config.local.sh`;
+`./limpeza.sh --teste` lista o que seria apagado sem apagar):
+
+```cron
+40 12 * * * /caminho/wykrota-nowcast/limpeza.sh >> $HOME/astro_previsoes/cron.log 2>&1
+```
+
 Também dá para rodar cada parte separadamente:
 
 ```bash
@@ -125,7 +132,8 @@ Na tabela, "Open-Meteo" no seeing é o cálculo físico sobre o perfil do modelo
 |---|---|---|---|
 | Hora com imagem, Δt ≤ 6 h | 55% | 30% | 15% |
 | Hora com imagem, Δt > 6 h | 70% | — | 30% |
-| Horas futuras | — | — | 100%, corrigido pelo viés GOES − modelo da hora atual |
+| Hora atual sem imagem própria | última imagem: peso cheio até 1 h de idade, caindo a zero em 3 h | resto | resto |
+| Horas futuras | persistência da última imagem: 60% (+1 h), 35% (+2 h), 15% (+3 h) | — | restante, corrigido pelo viés GOES − modelo |
 
 Quando uma fonte falta (sem internet, sem imagem, sonda vencida), o peso dela é dividido proporcionalmente
 entre as outras. O seeing em arcsec é a média ponderada das fontes que estimam arcsec (sonda e Open-Meteo); o

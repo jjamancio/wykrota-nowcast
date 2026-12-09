@@ -1381,9 +1381,10 @@ def main():
                          + (f" ({len(ign)} passagem(ns) mais recente(s) incompleta(s) ou com erro, por exemplo "
                             f"{ign[0]['pasta']}: {ign[0]['motivo']})" if ign else "")
                          + ". Verifique a recepção do GOES-19.")
-        notes.append(f"Satélite: último quadro {t_sat:%d/%m %H:%MZ}, a {dh_sat:.1f} h do alvo e com "
-                     f"{idade_sat:.1f} h de idade → peso {w:.0%} na "
-                     f"transparência (sondagem {T_snd}/10, satélite {T_sat}/10, final {T_fin}/10).")
+        nota_sat_legado = (f"Satélite: último quadro {t_sat:%d/%m %H:%MZ}, a {dh_sat:.1f} h do alvo e com "
+                           f"{idade_sat:.1f} h de idade → peso {w:.0%} na "
+                           f"transparência (sondagem {T_snd}/10, satélite {T_sat}/10, final {T_fin}/10).")
+        notes.append(nota_sat_legado)
 
     # Consolidação horária: radiossonda + Open-Meteo + GOES com pesos pela idade da sonda
     horario, ref_i, api = [], -1, None
@@ -1457,6 +1458,20 @@ def main():
                                         peso_sat=ref["pesos_transp"].get("goes", 0.0))
             if ref["componentes_transp"].get("goes") is not None:
                 rep["transparencia"]["satelite"] = ref["componentes_transp"]["goes"]
+        if ref and sat and "nota_sat_legado" in locals() and nota_sat_legado in notes:
+            # a combinação antiga é substituída pela consolidação: troca a nota para não contradizer o resultado
+            notes.remove(nota_sat_legado)
+            pg = ref["pesos_transp"].get("goes", 0.0)
+            hr = fmt_local(datetime.fromisoformat(ref["utc"]), cfg)
+            if pg > 0:
+                atraso = (f", imagem com {ref['idade_goes_h']:.1f} h de idade (peso reduzido pela idade)"
+                          if ref.get("idade_goes_h") else "")
+                notes.append(f"Satélite: última imagem utilizável {t_sat:%d/%m %H:%MZ}; peso {pg:.0%} na "
+                             f"transparência das {hr}{atraso} (satélite "
+                             f"{ref['componentes_transp']['goes']}/10, final {ref['transp_nota']}/10).")
+            else:
+                notes.append(f"Satélite: última imagem utilizável {t_sat:%d/%m %H:%MZ}, antiga demais para as {hr}; "
+                             "a transparência dessa hora vem da sonda e do modelo.")
         if ref:
             rep["veredito"] = verdict(rep["transparencia"]["nota"], rep["seeing"]["nota"], moon[0], cfg)
             dt_txt = "sem radiossonda" if sonda_in is None else f"radiossonda com Δt {ref['dt_sonda_h']:+.1f} h"

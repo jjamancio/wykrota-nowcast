@@ -15,8 +15,10 @@ Seeing
 Transparência
   hora atual (há imagem GOES)  GOES 55% · Sonda 30% (se Δt ≤ 6 h) · Open-Meteo 15%
                                (Δt > 6 h: GOES 70% · Open-Meteo 30%)
-  horas futuras                Open-Meteo 100%, corrigido pelo viés GOES−modelo da hora atual,
-                               que decai com a antecedência
+  hora atual sem imagem própria a última imagem, com peso cheio até 1 h de idade e caindo até zero
+                               às 3 h (o restante vai para sonda e Open-Meteo)
+  horas futuras                Open-Meteo, corrigido pelo viés GOES−modelo da hora atual, misturado à
+                               persistência da última imagem: 60% em +1 h, 35% em +2 h, 15% em +3 h
 
 Δt é a diferença, em horas, entre o lançamento da sonda e a hora avaliada. Fonte ausente
 (sem internet, sem imagem naquela hora, sonda vencida) tem o peso redistribuído
@@ -42,6 +44,9 @@ PADRAO = {
     "dt_recente_h": 3.0,
     "dt_intermediaria_h": 6.0,
     "janela_goes_min": 35,          # imagem GOES vale para a hora se estiver a até isto
+    "goes_idade_cheia_h": 1.0,      # hora atual sem imagem própria: a última vale peso cheio até esta idade…
+    "goes_idade_max_h": 3.0,        # … e perde peso linearmente até zero nesta idade
+    "persistencia_goes": [0.6, 0.35, 0.15],  # peso da última imagem nas horas seguintes (+1 h, +2 h, +3 h)
     "vies_tau_h": 3.0,              # decaimento do viés GOES−modelo nas horas futuras
     "janela": "crepusculo",         # "crepusculo": noite astronômica (Sol < −18°); "fixa": horários abaixo
     "noite_inicio_local": 20,       # janela fixa (e reserva sem coordenadas): 20:00 …
@@ -234,6 +239,23 @@ def pesos_transp_agora(dt_h: float | None, disp: dict, c: dict) -> dict:
     return _renorm(base, disp)
 
 
+def fator_idade(idade_h: float, c: dict) -> float:
+    """Peso relativo de uma imagem GOES pela idade: 1 até goes_idade_cheia_h, 0 a partir de goes_idade_max_h."""
+    ini, fim = c["goes_idade_cheia_h"], c["goes_idade_max_h"]
+    if idade_h <= ini:
+        return 1.0
+    if idade_h >= fim:
+        return 0.0
+    return (fim - idade_h) / (fim - ini)
+
+
+def _mistura(com: dict, sem: dict, f: float) -> dict:
+    """Pesos com a fonte GOES (fração f) e sem ela (1 − f); sem outras fontes, fica o GOES."""
+    if sum(sem.values()) <= 0:
+        return com
+    return {k: f * com[k] + (1 - f) * sem[k] for k in com}
+
+
 def fonte_tag(ps: dict, pt: dict) -> str:
     """Fontes com peso relevante na hora (média dos pesos de seeing e transparência)."""
     nomes = [("sonda", "Sonda"), ("goes", "GOES"), ("api", "API")]
@@ -297,15 +319,23 @@ def consolidar(horas: list[datetime], agora: datetime, sonda: dict | None, goes:
             if ta0 is not None:
                 vies, t_vies = goes["transp_atual"] - ta0, t0
 
+    ultimo = goes["quadros"][-1] if goes and goes.get("quadros") else None
+    idade_agora = None if ultimo is None else max(0.0, (agora - ultimo["tempo"]).total_seconds() / 3600)
     out = []
     for h in horas:
         dt = None if not sonda else (h - sonda["lancamento"]).total_seconds() / 3600
         sonda_valida = sonda is not None and dt is not None and abs(dt) <= c["dt_intermediaria_h"]
-        # GOES: imagem a até `janela` da hora, e nunca para horas futuras
-        q = None
+        # GOES: imagem a até `janela` da hora (peso cheio). Na hora atual sem imagem própria (recepção
+        # atrasada ou passagem incompleta), vale a última imagem com peso que cai com a idade dela.
+        q, f_goes, idade_q = None, 0.0, None
         if goes and h <= agora + janela:
             cand = [x for x in goes["quadros"] if abs(x["tempo"] - h) <= janela]
-            q = min(cand, key=lambda x: abs(x["tempo"] - h)) if cand else None
+            if cand:
+                q, f_goes = min(cand, key=lambda x: abs(x["tempo"] - h)), 1.0
+            elif ultimo is not None and h > ultimo["tempo"]:
+                idade_q = (h - ultimo["tempo"]).total_seconds() / 3600
+                f_goes = fator_idade(idade_q, c)
+                q = ultimo if f_goes > 0 else None
         a = (api or {}).get(h)
 
         # Open-Meteo: seeing físico do perfil da hora; sem perfil, a estimativa pelo jato em 250 hPa
@@ -324,7 +354,10 @@ def consolidar(horas: list[datetime], agora: datetime, sonda: dict | None, goes:
             atual = q is goes["quadros"][-1]
             comp_s["goes"] = nota_goes_seeing(q.get("frio50"), goes.get("dsi_cape") if atual else None,
                                               goes.get("acht_p10") if atual else None, c)
-        ps = pesos_seeing(dt if sonda_valida else None, {k: v is not None for k, v in comp_s.items()}, c)
+        disp_s = {k: v is not None for k, v in comp_s.items()}
+        ps = pesos_seeing(dt if sonda_valida else None, disp_s, c)
+        if q is not None and f_goes < 1.0:
+            ps = _mistura(ps, pesos_seeing(dt if sonda_valida else None, dict(disp_s, goes=False), c), f_goes)
 
         # transparência
         comp_t = {"sonda": sonda["transp_nota"] if sonda_valida else None,
@@ -333,20 +366,36 @@ def consolidar(horas: list[datetime], agora: datetime, sonda: dict | None, goes:
         if q is not None:
             comp_t["goes"] = (goes["transp_atual"] if q is goes["quadros"][-1]
                               else nota_goes_transp_quadro(q["claro25"], q["cirrus25"], c))
-            pt = pesos_transp_agora(dt if sonda_valida else None, {k: v is not None for k, v in comp_t.items()}, c)
-            modo = "agora"
+            disp_t = {k: v is not None for k, v in comp_t.items()}
+            pt = pesos_transp_agora(dt if sonda_valida else None, disp_t, c)
+            if f_goes < 1.0:
+                pt = _mistura(pt, pesos_transp_agora(dt if sonda_valida else None, dict(disp_t, goes=False), c),
+                              f_goes)
+            modo = "agora" if f_goes >= 1.0 and idade_q is None else "imagem atrasada"
         else:
-            # hora futura (ou sem imagem): Open-Meteo, corrigido pelo viés; sem API, a sonda se ainda válida
+            # hora futura (ou sem imagem): Open-Meteo, corrigido pelo viés, misturado à persistência da
+            # última imagem GOES nas primeiras horas; sem API, a sonda se ainda válida
+            p_pers = 0.0
+            if ultimo is not None and h > agora + janela:
+                lead = (h - agora).total_seconds() / 3600
+                i = max(0, math.ceil(lead - 1e-9) - 1)   # até +1 h → 0, até +2 h → 1, …
+                pers = c.get("persistencia_goes", [])
+                if 0 <= i < len(pers):
+                    p_pers = pers[i] * fator_idade(idade_agora, c)
+            if p_pers > 0:
+                comp_t["goes"] = goes["transp_atual"]
             if comp_t["api"] is not None:
                 if vies is not None and h > t_vies:
-                    lead = (h - t_vies).total_seconds() / 3600
-                    comp_t["api"] = _clamp10(comp_t["api"] + vies * math.exp(-lead / c["vies_tau_h"]))
-                pt = {"goes": 0.0, "sonda": 0.0, "api": 1.0}
+                    lead_v = (h - t_vies).total_seconds() / 3600
+                    comp_t["api"] = _clamp10(comp_t["api"] + vies * math.exp(-lead_v / c["vies_tau_h"]))
+                pt = {"goes": p_pers, "sonda": 0.0, "api": 1.0 - p_pers}
             elif comp_t["sonda"] is not None:
-                pt = {"goes": 0.0, "sonda": 1.0, "api": 0.0}
+                pt = {"goes": p_pers, "sonda": 1.0 - p_pers, "api": 0.0}
+            elif p_pers > 0:
+                pt = {"goes": 1.0, "sonda": 0.0, "api": 0.0}
             else:
                 pt = {"goes": 0.0, "sonda": 0.0, "api": 0.0}
-            modo = "previsao"
+            modo = "previsao" if p_pers == 0 else "previsao+persistencia"
 
         s_nota = t_nota = s_arc = None
         if sum(ps.values()) > 0:
@@ -372,6 +421,7 @@ def consolidar(horas: list[datetime], agora: datetime, sonda: dict | None, goes:
                         pesos_transp={k: round(v, 2) for k, v in pt.items()},
                         seeing_api_arcsec=None if api_arc is None else round(api_arc, 2),
                         seeing_api_metodo=None if a is None else ("físico (perfil)" if api_fis else "jato 250 hPa"),
+                        idade_goes_h=None if idade_q is None else round(idade_q, 1),
                         componentes_seeing=comp_s, componentes_transp=comp_t))
     return out
 
