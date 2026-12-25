@@ -403,95 +403,25 @@ def montar_html(itens, site, tz, url_repo, dias, tz_nome="horário de Brasília 
                       'últimos dias</h2><p class="fonte">A página volta a mostrar a previsão assim que o próximo '
                       'relatório for gerado.</p></div></section>')
 
-    # Legenda: barra sempre visível + explicação recolhida
+    # Legenda das cores e do seeing (recolhida)
     partes.append(f"""
-<section class="legenda" aria-labelledby="g-noites">
-  <h3 id="g-noites">Noites anteriores e de hoje</h3>
+<section class="legenda" aria-label="Como ler as cores">
   <ul class="escala" aria-label="Cores: condição para observação">
     <li><span class="sw n5"></span>muito favorável</li><li><span class="sw n4"></span>favorável</li>
     <li><span class="sw n3"></span>neutro</li><li><span class="sw n2"></span>desfavorável</li>
     <li><span class="sw n1"></span>muito desfavorável</li>
   </ul>
   <details id="como-ler">
-    <summary>{ICONE_INFO}<span>Como ler a tabela e as cores</span></summary>
+    <summary>{ICONE_INFO}<span>Como ler as cores e o seeing</span></summary>
     <div class="explica">
       <p><strong>Cores (condição para observação).</strong> Quanto mais forte o tom, melhor para observar.
-      Em Chuva e Orvalho, o tom de "muito favorável" indica risco baixo.</p>
-      <p><strong>Siglas dentro dos blocos</strong></p>
-      <ul>
-        <li><strong class="mono">1 a 10:</strong> nota geral da condição (transparência e seeing)</li>
-        <li><strong class="mono">B / M / A / MA:</strong> risco baixo, moderado, alto ou muito alto</li>
-        <li><strong class="mono">Op.</strong> <strong>(em Observar):</strong> oportunista (apenas um setup leve, se abrir)</li>
-      </ul>
+      Nos anéis e na grade hora a hora, a cor acompanha a nota de 1 a 10.</p>
       <p><strong>Seeing</strong> é o tamanho estimado da imagem de uma estrela (FWHM), em segundos de arco:
       abaixo de 1″ excelente; 1 a 1,5″ bom; 1,5 a 2″ médio; 2 a 3″ ruim; acima de 3″ muito ruim.
       É a turbulência do observatório para cima; a cúpula e o telescópio podem piorar o valor real.</p>
       <p>Todos os horários da página estão no {e(tz_nome)}.</p>
-      <p>Cada coluna é um horário em que a previsão foi atualizada; a coluna destacada é a do horário-alvo.
-      Toque em qualquer bloco para abrir o relatório completo daquele horário.</p>
     </div>
   </details>
-</section>""")
-
-    # Matriz horária por noite (mais recente primeiro)
-    noites = {}
-    for it in itens:
-        noites.setdefault(noite_de(it["t"].astimezone(tz)), []).append(it)
-    for nd in sorted(noites, reverse=True):
-        runs = noites[nd]
-        dia2 = nd + timedelta(days=1)
-        try:
-            alvo_n = datetime.fromisoformat(runs[-1]["d"]["alvo"])
-            dif = [abs((r["t"] - alvo_n).total_seconds()) for r in runs]
-            i_alvo = dif.index(min(dif)) if min(dif) <= 20 * 60 else -1
-        except Exception:  # noqa: BLE001
-            i_alvo = -1
-
-        cab = "".join(
-            f'<th scope="col" class="{"alvo" if i == i_alvo else ""}">'
-            f'<a class="mono" href="relatorios/{e(r["pdf"].name)}">{r["t"].astimezone(tz):%H:%M}</a>'
-            f'<span class="marca">{"alvo" if i == i_alvo else "&nbsp;"}</span></th>'
-            for i, r in enumerate(runs))
-
-        def linha(nome, chave, dica, mapa=None):
-            cels = []
-            for i, r in enumerate(runs):
-                v = r["d"].get(chave)
-                if mapa:
-                    n, curto = mapa.get(v, (1, "?"))
-                    txt = str(v)
-                else:
-                    n10 = nota10(r["d"], chave)
-                    n = math.ceil(n10 / 2)
-                    curto = str(n10)
-                    txt = f"nota {n10} de 10"
-                    if chave == "seeing" and r["d"].get("seeing_arcsec"):
-                        a_ = r["d"]["seeing_arcsec"]
-                        txt += f", {fmt_arcsec(a_)} ({classe_seeing(a_)[0].lower()})"
-                hora = f'{r["t"].astimezone(tz):%H:%M}'
-                cels.append(f'<td class="{"alvo" if i == i_alvo else ""}"><a class="b mono {nivel_cor(n)}" '
-                            f'href="relatorios/{e(r["pdf"].name)}" title="{e(nome)}: {e(txt)} ({hora}). '
-                            f'Abrir relatório" aria-label="{e(nome)}: {e(txt)}, {hora}. Abrir relatório">'
-                            f'{e(curto)}</a></td>')
-            return (f'<tr><th scope="row">{nome}<span class="dica">{dica}</span></th>'
-                    f'{"".join(cels)}</tr>')
-
-        partes.append(f"""
-<section class="noite">
-  <h4>Noite de <span class="mono">{nd:%d/%m}</span> para <span class="mono">{dia2:%d/%m}</span></h4>
-  <div class="rolagem" tabindex="0" aria-label="Tabela da noite de {nd:%d/%m}; role para o lado para ver todos os horários">
-  <table class="matriz">
-    <thead><tr><th scope="col" class="canto"><span class="sr">Item</span></th>{cab}</tr></thead>
-    <tbody>
-      {linha("Transparência", "transparencia", "nota de 1 a 10")}
-      {linha("Seeing", "seeing", "nota de 1 a 10")}
-      {linha("Chuva", "chuva", "risco", {k: (v, k[0].upper()) for k, v in NIVEL_RISCO_CHUVA.items()})}
-      {linha("Orvalho", "orvalho", "risco",
-             {"baixo": (5, "B"), "moderado": (3, "M"), "alto": (2, "A"), "muito alto": (1, "MA")})}
-      {linha("Observar", "montar", "veredito",
-             {"Sim": (5, "Sim"), "Oportunista": (3, "Op."), "Não": (1, "Não")})}
-    </tbody>
-  </table></div>
 </section>""")
 
     gerado = datetime.now(tz)
@@ -663,6 +593,7 @@ body.noturno .anel {{ box-shadow:inset 0 0 0 1px rgba(239,68,68,.22); }}
 .nota-horas {{ margin:8px 2px 0; color:var(--sec); font-size:.76rem; max-width:72ch; }}
 
 /* Escala e legenda */
+.legenda {{ margin-top:clamp(24px, 4vw, 36px); }}
 .n5 {{ background:var(--n5); }} .n4 {{ background:var(--n4); }} .n3 {{ background:var(--n3); }}
 .n2 {{ background:var(--n2); }} .n1 {{ background:var(--n1); }} .vazio {{ background:var(--vazio); }}
 body.noturno .n1, body.noturno .n2, body.noturno .vazio {{ box-shadow:inset 0 0 0 1px rgba(239,68,68,.22); }}
